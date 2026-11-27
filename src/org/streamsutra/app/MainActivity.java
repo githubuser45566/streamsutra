@@ -117,6 +117,7 @@ public class MainActivity extends Activity {
     private final List<Long> mVlcStallTimestamps = new ArrayList<>();
     private static final long PTS_STALL_TIMEOUT_MS = 4500L;
     private static final long OPENING_TIMEOUT_MS = 9000L;
+    private static final long OPENING_TIMEOUT_VOD_MS = 25000L;
     private static final long STALL_COOLDOWN_MS = 2500L;
     private static final Set<String> ALLOWED_INTENT_SCHEMES = new HashSet<>(Arrays.asList("http", "https", "vlc", "stremio"));
     private static final Set<String> ALLOWED_VLC_STREAM_SCHEMES = new HashSet<>(Arrays.asList("http", "https", "vlc", "stremio", "rtsp", "rtmp", "udp", "rtp", "mms"));
@@ -904,7 +905,8 @@ public class MainActivity extends Activity {
 
     private void startOpeningWatchdog() {
         mWatchdogHandler.removeCallbacks(mOpeningWatchdogRunnable);
-        mWatchdogHandler.postDelayed(mOpeningWatchdogRunnable, OPENING_TIMEOUT_MS);
+        long timeoutMs = "vod".equals(mLastVlcBufferProfile) ? OPENING_TIMEOUT_VOD_MS : OPENING_TIMEOUT_MS;
+        mWatchdogHandler.postDelayed(mOpeningWatchdogRunnable, timeoutMs);
     }
 
     private void stopOpeningWatchdog() {
@@ -1515,6 +1517,7 @@ public class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
         mIsInPiP = isInPictureInPictureMode;
+        mLastPtsWallMs = System.currentTimeMillis();
         AppLogger.log("PiP", "onPictureInPictureModeChanged: " + isInPictureInPictureMode);
         if (mVlcActive) {
             if (isInPictureInPictureMode) {

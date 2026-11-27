@@ -147,7 +147,13 @@
         #artplayerMount .art-video.fit-cover { object-fit: cover !important; }
         #artplayerMount .art-video.fit-fill { object-fit: fill !important; }
         #artplayerMount:not(.is-vod) .art-progress { display: none !important; }
-        #artplayerMount .art-settings { max-height: calc(100% - 54px) !important; max-width: calc(100% - 20px) !important; overflow-y: auto !important; -webkit-overflow-scrolling: touch !important; z-index: 95 !important; }
+        #artplayerMount .art-settings { width: min(300px, calc(100% - 16px)) !important; max-height: calc(100% - 54px) !important; max-width: calc(100% - 16px) !important; overflow-y: auto !important; -webkit-overflow-scrolling: touch !important; z-index: 95 !important; }
+        #artplayerMount .art-setting-item-left-icon { display: none !important; }
+        #artplayerMount .art-setting-item { gap: 8px !important; padding: 8px 10px !important; }
+        #artplayerMount .art-setting-item-left { flex: 1 1 auto !important; min-width: 0 !important; }
+        #artplayerMount .art-setting-item-left-text { white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
+        #artplayerMount .art-setting-item-right { flex: 0 1 42% !important; min-width: 0 !important; justify-content: flex-end !important; }
+        #artplayerMount .art-setting-item-right-tooltip { max-width: 100% !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
         #artplayerMount .art-controls-left { flex: 1 !important; min-width: 0 !important; overflow: hidden !important; align-items: center !important; }
         #artplayerMount .art-controls-right { flex-shrink: 0 !important; align-items: center !important; }
         #artplayerMount .art-control { flex-shrink: 0 !important; }
@@ -9754,7 +9760,7 @@
                                     return item.html;
                                 }
                             },
-                            {
+                            ...((!useNativeVlc && !isLive) || Boolean(isLive) ? [{
                                 name: 'quality-sel',
                                 html: '📶 Quality',
                                 tooltip: 'Auto',
@@ -9763,7 +9769,7 @@
                                     if (hls) hls.currentLevel = item.level;
                                     return item.html;
                                 }
-                            },
+                            }] : []),
                             {
                                 name: 'aspect-sel',
                                 html: '⛶ Resize / Aspect',
@@ -9816,21 +9822,24 @@
                                 else window.open(targetUrl, '_blank');
                                 return '';
                             }},
-                            { html: '⊞ Multi-View', onClick: () => { art.setting.show = false; toggleMultiView(); return ''; } },
-                            { html: '🕒 Recent Channels', onClick: () => { art.setting.show = false; openRecentTray(); return ''; } },
-                            { html: '📑 Channel List', onClick: () => { art.setting.show = false; openFsDrawer(); return ''; } },
-                            { html: '🧩 Stremio Addons', onClick: () => {
-                                art.setting.show = false;
-                                if (isFullscreen) exitFullscreenUI(true);
-                                if (typeof window.openStremioAddonsModal === 'function') window.openStremioAddonsModal();
-                                return '';
-                            }},
-                            { html: '⚙️ Playlist Sources', onClick: () => {
-                                art.setting.show = false;
-                                if (isFullscreen) exitFullscreenUI(true);
-                                if (typeof window.openPlaylistSourceModal === 'function') window.openPlaylistSourceModal();
-                                return '';
-                            }}
+                            ...(Boolean(isLive) ? [
+                                { html: '⊞ Multi-View', onClick: () => { art.setting.show = false; toggleMultiView(); return ''; } },
+                                { html: '🕒 Recent Channels', onClick: () => { art.setting.show = false; openRecentTray(); return ''; } },
+                                { html: '📑 Channel List', onClick: () => { art.setting.show = false; openFsDrawer(); return ''; } },
+                                { html: '⚙️ Playlist Sources', onClick: () => {
+                                    art.setting.show = false;
+                                    if (isFullscreen) exitFullscreenUI(true);
+                                    if (typeof window.openPlaylistSourceModal === 'function') window.openPlaylistSourceModal();
+                                    return '';
+                                }}
+                            ] : [
+                                { html: '🧩 Stremio Addons', onClick: () => {
+                                    art.setting.show = false;
+                                    if (isFullscreen) exitFullscreenUI(true);
+                                    if (typeof window.openStremioAddonsModal === 'function') window.openStremioAddonsModal();
+                                    return '';
+                                }}
+                            ])
                         ],
                         customType: {
                             m3u8: function (vid, m3uUrl, artInst) {
@@ -10218,6 +10227,7 @@
 
         function enterFullscreenUI(notifyAndroid = true) {
             isFullscreen = true;
+            document.body.classList.add('is-player-fullscreen');
             playerContainer.classList.add('is-fullscreen');
             if (notifyAndroid && window.AndroidBridge && window.AndroidBridge.enterFullScreen) {
                 window.AndroidBridge.enterFullScreen();
@@ -10232,6 +10242,7 @@
 
         function exitFullscreenUI(notifyAndroid = true) {
             isFullscreen = false;
+            document.body.classList.remove('is-player-fullscreen');
             playerContainer.classList.remove('is-fullscreen');
             hideHUD();
             if (document.fullscreenElement) {
@@ -10249,6 +10260,7 @@
 
         window.onEnterFullscreenFromAndroid = function() {
             isFullscreen = true;
+            document.body.classList.add('is-player-fullscreen');
             playerContainer.classList.add('is-fullscreen');
             showHUD();
             if (typeof syncVlcViewportBounds === 'function') {
@@ -10259,6 +10271,7 @@
 
         window.onExitFullscreenFromAndroid = function() {
             isFullscreen = false;
+            document.body.classList.remove('is-player-fullscreen');
             playerContainer.classList.remove('is-fullscreen');
             hideHUD();
             if (typeof syncVlcViewportBounds === 'function') {

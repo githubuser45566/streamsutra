@@ -793,4 +793,10 @@ test('18. Tab switching hides #paneLive full-screen, modals stay above top bar &
 
     // Build script copies Download APK inside StreamSutra folder
     assert.ok(buildSh.includes('/sdcard/Download/StreamSutra/StreamSutra.apk'));
+
+    // Artplayer settings icon hidden, fullscreen body class toggled, and VOD settings exclude TV channel menus
+    assert.ok(html.includes('#artplayerMount .art-setting-item-left-icon { display: none !important; }'));
+    assert.ok(html.includes("document.body.classList.add('is-player-fullscreen')"));
+    assert.ok(html.includes("document.body.classList.remove('is-player-fullscreen')"));
+    assert.ok(html.includes('...(Boolean(isLive) ? ['));
 });
