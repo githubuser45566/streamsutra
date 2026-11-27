@@ -1,11 +1,11 @@
 /**
  * StreamSutra - Sources & Stream Discovery Engine
  * Bring-Your-Own-Content (BYOC) Open Architecture
- * 
- * Provides:
- * 1. User-Configurable P2P Torrent & Magnet Stream Indexing
- * 2. Multi-Server Direct Web Embed Stream Support
- * 3. Episode-level and Movie-level stream discovery
+ *
+ * Bridges:
+ * 1. Full Stremio v3 Addons (window.StremioAddons)
+ * 2. Legacy user-configured P2P & Web Server entries
+ * 3. Unified stream normalization (Direct HTTP/HLS, Torrents, Subtitles)
  */
 
 (function(window) {
@@ -49,200 +49,185 @@
             }
         },
 
-        /**
-         * Fetch and normalize Torrent / Magnet streams from user-configured provider
-         */
-        async getTorrents({ type = 'movie', imdbId, tmdbId, season, episode, title = '' }) {
-            const providerBase = getTorrentProviderBase();
-            if (!providerBase) {
-                // BYOC Clean Mode: Return empty array when no external indexer is configured by user
-                return [];
-            }
+        async _fetchLegacyAddonStreams({ type = 'movie', imdbId, tmdbId, stremioId, season, episode, title = '' }) {
+            const providerBase = getTorrentProviderBase().replace(/\/manifest\.json$/i, '').replace(/\/+$/, '');
+            if (!providerBase) return { direct: [], torrent: [], external: [] };
 
-            let id = imdbId;
+            let targetId = '';
+            const rawStremio = stremioId != null ? String(stremioId).trim() : '';
+            const isNumericStremio = /^\d+$/.test(rawStremio);
+            const effectiveTmdbId = tmdbId || (isNumericStremio ? rawStremio : '');
 
-            // If imdbId is missing, attempt to resolve via TMDb external_ids
-            if (!id && tmdbId) {
-                const apiKey = getTmdbApiKey();
-                if (apiKey) {
-                    try {
-                        const endpoint = (type === 'movie') 
-                            ? `https://api.themoviedb.org/3/movie/${tmdbId}/external_ids?api_key=${apiKey}` 
-                            : `https://api.themoviedb.org/3/tv/${tmdbId}/external_ids?api_key=${apiKey}`;
-                        const res = await fetch(endpoint);
-                        if (res.ok) {
-                            const ext = await res.json();
-                            id = ext.imdb_id;
-                        }
-                    } catch (e) {
-                        console.warn('[SourcesEngine] Failed to resolve IMDb ID:', e);
+            if (window.StremioAddons && typeof window.StremioAddons.resolveStreamTargetId === 'function') {
+                targetId = await window.StremioAddons.resolveStreamTargetId({
+                    type,
+                    stremioId: isNumericStremio ? undefined : stremioId,
+                    imdbId,
+                    tmdbId: effectiveTmdbId || null,
+                    season,
+                    episode
+                });
+            } else {
+                let id = (!isNumericStremio && rawStremio) ? rawStremio : (imdbId || '');
+                if (!id && effectiveTmdbId) {
+                    const apiKey = getTmdbApiKey();
+                    if (apiKey) {
+                        try {
+                            const endpoint = (type === 'movie')
+                                ? `https://api.themoviedb.org/3/movie/${effectiveTmdbId}/external_ids?api_key=${apiKey}`
+                                : `https://api.themoviedb.org/3/tv/${effectiveTmdbId}/external_ids?api_key=${apiKey}`;
+                            const res = await fetch(endpoint);
+                            if (res.ok) {
+                                const ext = await res.json();
+                                id = ext.imdb_id;
+                            }
+                        } catch (e) {}
                     }
                 }
+                if (!id && effectiveTmdbId) {
+                    id = `tmdb:${effectiveTmdbId}`;
+                }
+                if (id) {
+                    targetId = (type === 'series' && !/:\d+:\d+$/.test(id) && !id.startsWith('open:'))
+                        ? `${id}:${season || 1}:${episode || 1}`
+                        : id;
+                }
             }
+            if (!targetId) return { direct: [], torrent: [], external: [] };
 
-            if (!id) {
-                return [];
-            }
-
-            const queryPath = (type === 'movie') 
-                ? `/stream/movie/${id}.json` 
-                : `/stream/series/${id}:${season || 1}:${episode || 1}.json`;
-
+            const queryPath = `/stream/${encodeURIComponent(type)}/${encodeURIComponent(targetId)}.json`;
             const url = `${providerBase}${queryPath}`;
 
             try {
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 6000);
-                const response = await fetch(url, { signal: controller.signal });
-                clearTimeout(timeoutId);
+                let data = null;
+                try {
+                    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                    const timeoutId = controller ? setTimeout(() => controller.abort(), 6000) : null;
+                    const response = await fetch(url, controller ? { signal: controller.signal } : {});
+                    if (timeoutId) clearTimeout(timeoutId);
+                    if (response && response.ok) {
+                        data = await response.json();
+                    }
+                } catch (fetchErr) {}
 
-                if (!response.ok) return [];
-                const data = await response.json();
-                if (!data || !data.streams || !Array.isArray(data.streams)) return [];
+                if (!data && window.AndroidBridge) {
+                    const nativeTxt = typeof window.AndroidBridge.fetchUrlWithHeaders === 'function'
+                        ? window.AndroidBridge.fetchUrlWithHeaders(url, null, null)
+                        : (typeof window.AndroidBridge.fetchUrl === 'function' ? window.AndroidBridge.fetchUrl(url) : '');
+                    if (nativeTxt && nativeTxt.trim()) {
+                        data = JSON.parse(nativeTxt);
+                    }
+                }
+                if (!data || !Array.isArray(data.streams)) return { direct: [], torrent: [], external: [] };
 
-                return data.streams.map(s => this.parseTorrentStream(s, title))
-                    .filter(Boolean)
-                    .sort((a, b) => b.seeds - a.seeds);
+                const addonMeta = { id: 'legacy-provider', name: 'BYOC Addon', logo: '' };
+                const direct = [];
+                const torrent = [];
+                const external = [];
+                for (const s of data.streams) {
+                    if (window.StremioAddons && typeof window.StremioAddons.parseStremioStream === 'function') {
+                        const parsed = window.StremioAddons.parseStremioStream(s, addonMeta, title);
+                        if (!parsed) continue;
+                        if (parsed.streamType === 'direct') direct.push(parsed);
+                        else if (parsed.streamType === 'torrent') torrent.push(parsed);
+                        else external.push(parsed);
+                    } else {
+                        const t = this.parseTorrentStream(s, title);
+                        if (t) torrent.push(t);
+                    }
+                }
+                return { direct, torrent, external };
             } catch (err) {
-                console.warn('[SourcesEngine] BYOC indexer fetch error:', err);
-                return [];
+                console.warn('[SourcesEngine] Legacy provider fetch error:', err);
+                return { direct: [], torrent: [], external: [] };
             }
         },
 
         /**
-         * Parse raw BYOC stream object into normalized UI model with Dual/Multi-Audio detection
+         * Unified Stremio Addons + Legacy BYOC stream resolution
+         */
+        async getAllStreams({ type = 'movie', imdbId, tmdbId, stremioId, season = 1, episode = 1, title = '' }) {
+            let directStreams = [];
+            let torrentStreams = [];
+            let externalStreams = [];
+            let errors = [];
+            let targetId = stremioId || imdbId || '';
+
+            if (window.StremioAddons && typeof window.StremioAddons.fetchStreams === 'function') {
+                const res = await window.StremioAddons.fetchStreams({
+                    type,
+                    stremioId,
+                    imdbId,
+                    tmdbId,
+                    season,
+                    episode,
+                    title
+                });
+                targetId = res.targetId || targetId;
+                directStreams = res.directStreams.slice();
+                torrentStreams = res.torrentStreams.slice();
+                externalStreams = res.externalStreams.slice();
+                errors = res.errors.slice();
+            }
+
+            // Merge legacy single provider URL if set and not duplicated in StremioAddons
+            const legacyBase = getTorrentProviderBase().replace(/\/manifest\.json$/i, '').replace(/\/+$/, '');
+            const alreadyInAddons = legacyBase && window.StremioAddons && window.StremioAddons.getAddons().some(a => a.baseUrl === legacyBase);
+            if (legacyBase && !alreadyInAddons) {
+                const legacy = await this._fetchLegacyAddonStreams({ type, imdbId, tmdbId, stremioId, season, episode, title });
+                directStreams.push(...legacy.direct);
+                torrentStreams.push(...legacy.torrent);
+                externalStreams.push(...legacy.external);
+            }
+
+            // Append custom user web server embeds if configured
+            const webServers = this.getWebStreams({ type, tmdbId, imdbId, season, episode });
+            for (const ws of webServers) {
+                directStreams.push({
+                    addonId: 'legacy-web',
+                    addonName: ws.badge || 'Custom Server',
+                    label: ws.name,
+                    name: ws.name,
+                    quality: 'HD',
+                    streamType: 'embed',
+                    url: ws.url,
+                    playbackUrl: ws.url
+                });
+            }
+
+            torrentStreams.sort((a, b) => (b.seeds || 0) - (a.seeds || 0));
+            return { targetId, directStreams, torrentStreams, externalStreams, errors };
+        },
+
+        /**
+         * Backward-compatible Torrent/Magnet query helper
+         */
+        async getTorrents(params) {
+            const all = await this.getAllStreams(params || {});
+            return all.torrentStreams;
+        },
+
+        /**
+         * Parse raw Stremio/torrent stream object (delegates to StremioAddons when loaded)
          */
         parseTorrentStream(s, defaultTitle) {
-            const hash = s.infoHash;
-            if (!hash) return null;
-
+            if (!s || !s.infoHash) return null;
+            if (window.StremioAddons && typeof window.StremioAddons.parseStremioStream === 'function') {
+                return window.StremioAddons.parseStremioStream(s, { id: 'byoc', name: 'BYOC', logo: '' }, defaultTitle);
+            }
             const nameLine = (s.title || '').split('\n')[0] || (s.behaviorHints && s.behaviorHints.filename) || defaultTitle;
-            const seedMatch = (s.title || '').match(/👤\s*(\d+)/);
-            const sizeMatch = (s.title || '').match(/💾\s*([\d\.]+\s*(?:GB|MB|TB))/i);
-            const provMatch = (s.title || '').match(/⚙️\s*([^\n\r]+)/);
-
-            const filename = (s.behaviorHints && s.behaviorHints.filename) || '';
-            const fullText = `${s.name || ''} ${s.title || ''} ${nameLine} ${filename}`;
-            const lowerText = fullText.toLowerCase();
-
-            // 1. Resolution / Quality
-            let quality = 'HD';
-            if (/\b(4k|2160p|uhd)\b/i.test(lowerText)) {
-                quality = '4K UHD';
-            } else if (/\b(1080p|fhd)\b/i.test(lowerText)) {
-                quality = '1080p';
-            } else if (/\b(720p|hd)\b/i.test(lowerText)) {
-                quality = '720p';
-            } else if (/\b(480p|sd|dvdrip)\b/i.test(lowerText)) {
-                quality = 'SD';
-            }
-
-            // 2. Audio Language Detection (Regex with word boundaries & flags)
-            const hasHindi = /\b(hindi|hin|hnd)\b/i.test(lowerText) || fullText.includes('🇮🇳');
-            const hasEnglish = /\b(english|eng)\b/i.test(lowerText) || fullText.includes('🇬🇧') || fullText.includes('🇺🇸');
-            const hasTamil = /\b(tamil|tam)\b/i.test(lowerText);
-            const hasTelugu = /\b(telugu|tel)\b/i.test(lowerText);
-            const hasMalayalam = /\b(malayalam|mal)\b/i.test(lowerText);
-            const hasKannada = /\b(kannada|kan)\b/i.test(lowerText);
-            const hasRussian = /\b(rus|russian)\b/i.test(lowerText) || fullText.includes('🇷🇺');
-            const hasFrench = /\b(french|fr|truefrench|vff)\b/i.test(lowerText) || fullText.includes('🇫🇷');
-            const hasSpanish = /\b(spanish|esp|es|lat)\b/i.test(lowerText) || fullText.includes('🇪🇸') || fullText.includes('🇲🇽');
-            const hasPortuguese = /\b(portuguese|pt|br)\b/i.test(lowerText) || fullText.includes('🇵🇹') || fullText.includes('🇧🇷');
-            const hasItalian = /\b(ita|italian)\b/i.test(lowerText) || fullText.includes('🇮🇹');
-            const hasGerman = /\b(german|de|ger)\b/i.test(lowerText) || fullText.includes('🇩🇪');
-            const hasJapanese = /\b(japanese|jap|jpn)\b/i.test(lowerText) || fullText.includes('🇯🇵');
-            const hasKorean = /\b(korean|kor)\b/i.test(lowerText) || fullText.includes('🇰🇷');
-
-            const isDubbed = /\b(dubbed|dub|dubs|hybrid)\b/i.test(lowerText);
-
-            const audioLanguages = [];
-            if (hasHindi) audioLanguages.push('Hindi');
-            if (hasEnglish) audioLanguages.push('English');
-            if (hasTamil) audioLanguages.push('Tamil');
-            if (hasTelugu) audioLanguages.push('Telugu');
-            if (hasMalayalam) audioLanguages.push('Malayalam');
-            if (hasKannada) audioLanguages.push('Kannada');
-            if (hasRussian) audioLanguages.push('Russian');
-            if (hasFrench) audioLanguages.push('French');
-            if (hasSpanish) audioLanguages.push('Spanish');
-            if (hasPortuguese) audioLanguages.push('Portuguese');
-            if (hasItalian) audioLanguages.push('Italian');
-            if (hasGerman) audioLanguages.push('German');
-            if (hasJapanese) audioLanguages.push('Japanese');
-            if (hasKorean) audioLanguages.push('Korean');
-
-            // 3. Dual & Multi-Audio Detection
-            const hasDualWord = /\b(dual[\s\-_]*audio|dual|dvo)\b/i.test(lowerText) ||
-                                /\b(hindi\s*[\+\-\/&]\s*eng(?:lish)?|eng(?:lish)?\s*[\+\-\/&]\s*hindi)\b/i.test(lowerText) ||
-                                lowerText.includes('dual audio');
-            const hasMultiWord = /\b(multi[\s\-_]*audio|multi|mvo|multiaudio)\b/i.test(lowerText) ||
-                                 lowerText.includes('multi audio');
-
-            let isDualAudio = false;
-            let isMultiAudio = false;
-            let audioBadge = '';
-
-            if (hasMultiWord || audioLanguages.length >= 3) {
-                isMultiAudio = true;
-                const langSummary = audioLanguages.length > 0 
-                    ? ` (${audioLanguages.slice(0, 4).map(l => l.substring(0, 3)).join('+')})` 
-                    : '';
-                audioBadge = `🌐 Multi Audio${langSummary}`;
-            } else if (hasDualWord || (hasHindi && hasEnglish) || audioLanguages.length === 2) {
-                isDualAudio = true;
-                if (hasHindi && hasEnglish) {
-                    audioBadge = '🎧 Dual Audio (Hindi+Eng)';
-                } else if (audioLanguages.length === 2) {
-                    audioBadge = `🎧 Dual Audio (${audioLanguages[0].substring(0, 3)}+${audioLanguages[1].substring(0, 3)})`;
-                } else {
-                    audioBadge = '🎧 Dual Audio';
-                }
-            } else if (hasHindi) {
-                audioBadge = isDubbed ? '🇮🇳 Hindi Dubbed' : '🇮🇳 Hindi Audio';
-            } else if (hasTamil) {
-                audioBadge = isDubbed ? '🦁 Tamil Dubbed' : '🦁 Tamil Audio';
-            } else if (hasTelugu) {
-                audioBadge = isDubbed ? '🦁 Telugu Dubbed' : '🦁 Telugu Audio';
-            } else if (hasMalayalam) {
-                audioBadge = '🌴 Malayalam Audio';
-            } else if (hasKannada) {
-                audioBadge = '🟡 Kannada Audio';
-            }
-
-            // Extract trackers or use defaults
-            const streamTrackers = (s.sources || [])
-                .filter(src => src.startsWith('tracker:'))
-                .map(src => src.replace('tracker:', ''));
+            const streamTrackers = (s.sources || []).filter(src => src.startsWith('tracker:')).map(src => src.replace('tracker:', ''));
             const trackers = Array.from(new Set([...streamTrackers, ...DEFAULT_TRACKERS]));
-
-            let magnet = `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(nameLine)}`;
-            for (const tr of trackers) {
-                magnet += `&tr=${encodeURIComponent(tr)}`;
-            }
-
-            return {
-                hash,
-                name: nameLine,
-                seeds: seedMatch ? parseInt(seedMatch[1], 10) : 0,
-                size: sizeMatch ? sizeMatch[1] : 'Unknown',
-                provider: provMatch ? provMatch[1].trim() : 'BYOC',
-                quality,
-                isDualAudio,
-                isMultiAudio,
-                isHindi: hasHindi,
-                audioBadge,
-                audioLanguages,
-                magnet
-            };
+            let magnet = `magnet:?xt=urn:btih:${s.infoHash}&dn=${encodeURIComponent(nameLine)}`;
+            for (const tr of trackers) magnet += `&tr=${encodeURIComponent(tr)}`;
+            return { hash: s.infoHash, name: nameLine, seeds: 0, size: 'Unknown', provider: 'BYOC', quality: 'HD', audioBadge: '', audioLanguages: [], magnet };
         },
 
         /**
-         * Get direct multi-server web embed stream sources
+         * Get user-configured direct web embed servers (strict BYOC)
          */
         getWebStreams({ type = 'movie', tmdbId, imdbId, season = 1, episode = 1 }) {
             const id = imdbId || tmdbId;
-
-            // BYOC: User-configured custom web embed servers
             try {
                 const stored = localStorage.getItem('streamsutra_web_servers');
                 if (stored) {
@@ -264,13 +249,10 @@
             } catch (e) {
                 console.warn('[SourcesEngine] Error parsing custom web servers:', e);
             }
-
-            // BYOC Clean Mode: Return only user-configured legal web stream servers
             return [];
         }
     };
 
-    // Universal Export
     window.SourcesEngine = SourcesEngine;
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = SourcesEngine;
