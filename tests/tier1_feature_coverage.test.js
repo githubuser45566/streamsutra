@@ -635,12 +635,12 @@ test('T1.F15.05: build_apk.sh targets deployment to /sdcard/Download/', () => {
 // ============================================================================
 test('T1.F16.01: Local or downloaded StreamSutra.apk presence check', () => {
     const localApkExists = fs.existsSync(APK_PATH);
-    const sdcardApkExists = fs.existsSync('/sdcard/Download/StreamSutra.apk') || fs.existsSync('/sdcard/Download/LiveTV.apk');
-    assert.ok(localApkExists || sdcardApkExists, 'StreamSutra.apk should exist either locally or in Download');
+    const sdcardApkExists = fs.existsSync('/sdcard/Download/StreamSutra/StreamSutra.apk') || fs.existsSync('/sdcard/Download/StreamSutra.apk') || fs.existsSync('/sdcard/Download/LiveTV.apk');
+    assert.ok(localApkExists || sdcardApkExists, 'StreamSutra.apk should exist either locally or in Download/StreamSutra');
 });
 
 test('T1.F16.02: apksigner verify confirms v1 JAR signature capability', () => {
-    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra.apk') ? '/sdcard/Download/StreamSutra.apk' : '/sdcard/Download/LiveTV.apk');
+    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra/StreamSutra.apk') ? '/sdcard/Download/StreamSutra/StreamSutra.apk' : '/sdcard/Download/StreamSutra.apk');
     if (fs.existsSync(targetApk)) {
         const res = ApkVerifier.verifyApkFile(targetApk);
         assert.strictEqual(res.v1Scheme, true, 'v1 signature must be true');
@@ -648,7 +648,7 @@ test('T1.F16.02: apksigner verify confirms v1 JAR signature capability', () => {
 });
 
 test('T1.F16.03: apksigner verify confirms v2 APK Signature Scheme', () => {
-    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra.apk') ? '/sdcard/Download/StreamSutra.apk' : '/sdcard/Download/LiveTV.apk');
+    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra/StreamSutra.apk') ? '/sdcard/Download/StreamSutra/StreamSutra.apk' : '/sdcard/Download/StreamSutra.apk');
     if (fs.existsSync(targetApk)) {
         const res = ApkVerifier.verifyApkFile(targetApk);
         assert.strictEqual(res.v2Scheme, true, 'v2 signature must be true');
@@ -656,7 +656,7 @@ test('T1.F16.03: apksigner verify confirms v2 APK Signature Scheme', () => {
 });
 
 test('T1.F16.04: apksigner verify confirms v3 APK Signature Scheme', () => {
-    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra.apk') ? '/sdcard/Download/StreamSutra.apk' : '/sdcard/Download/LiveTV.apk');
+    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra/StreamSutra.apk') ? '/sdcard/Download/StreamSutra/StreamSutra.apk' : '/sdcard/Download/StreamSutra.apk');
     if (fs.existsSync(targetApk)) {
         const res = ApkVerifier.verifyApkFile(targetApk);
         assert.strictEqual(res.v3Scheme, true, 'v3 signature must be true');
@@ -664,7 +664,7 @@ test('T1.F16.04: apksigner verify confirms v3 APK Signature Scheme', () => {
 });
 
 test('T1.F16.05: zipalign confirms 4-byte archive alignment', () => {
-    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra.apk') ? '/sdcard/Download/StreamSutra.apk' : '/sdcard/Download/LiveTV.apk');
+    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra/StreamSutra.apk') ? '/sdcard/Download/StreamSutra/StreamSutra.apk' : '/sdcard/Download/StreamSutra.apk');
     if (fs.existsSync(targetApk)) {
         const res = ApkVerifier.verifyApkFile(targetApk);
         assert.strictEqual(res.zipalignAligned, true, 'Archive must be aligned to 4 bytes');

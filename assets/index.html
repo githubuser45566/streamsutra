@@ -181,8 +181,11 @@
             opacity: 0 !important;
         }
         body.vlc-native-active .ott-now-playing-panel,
-        body.vlc-native-active .ott-tv-col-channels {
-            background: var(--bg-primary) !important;
+        body.vlc-native-active .ott-tv-col-channels,
+        body.vlc-native-active #paneMovies,
+        body.vlc-native-active #paneSeries,
+        body.vlc-native-active #paneLibrary {
+            background: var(--ott-bg) !important;
         }
         @media (orientation: portrait), (max-width: 719px) and (orientation: portrait) {
             body.vlc-native-active #paneLive.active .ott-tv-dashboard {
@@ -550,7 +553,8 @@
             -webkit-backdrop-filter: none !important;
             box-shadow: none !important;
         }
-        body.hud-zero-overdraw *:not(.spinner) {
+        body.hud-zero-overdraw #paneLive *:not(.spinner),
+        body.hud-zero-overdraw .tv-clock {
             animation-play-state: paused !important;
         }
 
@@ -1414,9 +1418,21 @@
             padding-bottom: 74px; /* Clearance for bottom navigation bar */
         }
 
+        .tab-pane:not(.active) {
+            display: none !important;
+        }
+
         .tab-pane.active {
             display: flex;
             flex-direction: column;
+        }
+
+        .tab-pane:not(#paneLive).active {
+            display: block !important;
+            height: 100% !important;
+            overflow-y: auto !important;
+            -webkit-overflow-scrolling: touch !important;
+            padding-bottom: 84px !important;
         }
 
         /* FIXED DARK GLASSMORPHISM BOTTOM NAVIGATION BAR */
@@ -2091,6 +2107,10 @@
         }
 
         /* DETAIL MODAL / SHEET */
+        @keyframes slideUp {
+            from { transform: translateY(100%); }
+            to { transform: translateY(0); }
+        }
         .detail-modal-overlay {
             position: fixed;
             top: 0;
@@ -2100,7 +2120,7 @@
             background: rgba(0, 0, 0, 0.85);
             backdrop-filter: blur(12px);
             -webkit-backdrop-filter: blur(12px);
-            z-index: 1000;
+            z-index: 10050;
             display: none;
             align-items: flex-end;
             justify-content: center;
@@ -2567,7 +2587,7 @@
             background: rgba(0, 0, 0, 0.85);
             backdrop-filter: blur(12px);
             -webkit-backdrop-filter: blur(12px);
-            z-index: 1050;
+            z-index: 10050;
             display: none;
             align-items: flex-end;
             justify-content: center;
@@ -3952,7 +3972,7 @@
                 height: calc(100vh - 44px) !important;
                 padding-bottom: 0 !important;
             }
-            #paneLive {
+            #paneLive.active {
                 display: flex !important;
                 flex-direction: row !important;
                 height: 100% !important;
@@ -5114,13 +5134,14 @@
                 height: calc(100vh - 48px) !important;
                 overflow: hidden !important;
             }
-            .tab-pane:not(#paneLive) {
+            .tab-pane:not(#paneLive).active {
+                display: block !important;
                 height: 100% !important;
                 overflow-y: auto !important;
                 -webkit-overflow-scrolling: touch !important;
-                padding-bottom: 80px !important;
+                padding-bottom: 84px !important;
             }
-            #paneLive {
+            #paneLive.active {
                 height: 100% !important;
                 max-height: 100% !important;
                 overflow: hidden !important;
@@ -10530,10 +10551,12 @@
         function syncHudZeroOverdrawWithArt() {
             const vidEl = (art && art.video) ? art.video : video;
             const isPlayingActive = vidEl && !vidEl.paused && !vidEl.ended;
+            const isLiveTabActive = (typeof activeTab === 'undefined' || activeTab === 'paneLive');
+            const hasOpenModal = Boolean(document.querySelector && document.querySelector('.modal-overlay.active'));
             const fsHudShown = fsHud && fsHud.classList.contains('active');
             const artPlayerEl = document.querySelector('#artplayerMount .art-video-player');
             const artControlsShown = artPlayerEl && (artPlayerEl.classList.contains('art-control-show') || artPlayerEl.classList.contains('art-hover'));
-            if (isPlayingActive && !fsHudShown && !artControlsShown) {
+            if (isPlayingActive && isLiveTabActive && !hasOpenModal && !fsHudShown && !artControlsShown) {
                 setHudZeroOverdraw(true);
             } else {
                 setHudZeroOverdraw(false);
@@ -12382,12 +12405,19 @@
 
         function switchTab(targetId) {
             activeTab = targetId;
+            if (targetId !== 'paneLive' && typeof setHudZeroOverdraw === 'function') {
+                setHudZeroOverdraw(false);
+            }
             document.querySelectorAll('.nav-tab').forEach(t => {
                 t.classList.toggle('active', t.dataset.tab === targetId);
             });
             document.querySelectorAll('.tab-pane').forEach(p => {
                 p.classList.toggle('active', p.id === targetId);
             });
+            const targetPane = document.getElementById(targetId);
+            if (targetPane && targetId !== 'paneLive') {
+                targetPane.scrollTop = 0;
+            }
 
             if (targetId === 'paneLive') {
                 if (activeStreamSession) {
@@ -13331,8 +13361,10 @@
         async function openDetailModal(initialItem) {
             if (!initialItem) return;
             currentDetailItem = initialItem;
+            if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
 
             const modal = document.getElementById('detailModal');
+            const detailSheet = document.getElementById('detailSheet');
             const backdrop = document.getElementById('detailBackdrop');
             const poster = document.getElementById('detailPoster');
             const title = document.getElementById('detailTitle');
@@ -13349,6 +13381,7 @@
             const sourcesBtn = document.getElementById('detailSourcesBtn');
             const trailerBtn = document.getElementById('detailTrailerBtn');
 
+            if (detailSheet) detailSheet.scrollTop = 0;
             title.textContent = initialItem.title || 'Loading...';
             backdrop.src = initialItem.backdrop || initialItem.poster || '';
             poster.src = initialItem.poster || '';
@@ -13357,10 +13390,31 @@
             duration.textContent = initialItem.type === 'series' ? 'TV Series' : 'Movie';
             genres.innerHTML = (initialItem.genre || []).map(g => `<span class="detail-genre-chip">${escapeHtml(g)}</span>`).join('');
             overview.textContent = initialItem.overview || 'Loading full details from Stremio Addons / Catalogs...';
+            if (castSection) castSection.style.display = 'none';
+            if (seriesSection) seriesSection.style.display = 'none';
 
             playLabel.textContent = initialItem.type === 'series' ? '🍿 Browse Episodes Below' : '▶ Watch / Streams';
-            if (sourcesBtn) sourcesBtn.style.display = 'none';
+            if (playBtn) {
+                playBtn.onclick = () => {
+                    const target = currentDetailItem || initialItem;
+                    if ((target.type || 'movie') === 'movie') {
+                        startStreamingMedia({ item: target, type: 'movie' });
+                    } else if (seriesSection) {
+                        seriesSection.scrollIntoView({ behavior: 'smooth' });
+                    }
+                };
+            }
+            if (sourcesBtn) {
+                if ((initialItem.type || 'movie') === 'movie') {
+                    sourcesBtn.style.display = 'inline-flex';
+                    sourcesBtn.innerHTML = '<span>🧩</span><span>Addon Streams</span>';
+                    sourcesBtn.onclick = () => openSourcesModal({ item: currentDetailItem || initialItem, type: 'movie' });
+                } else {
+                    sourcesBtn.style.display = 'none';
+                }
+            }
             if (trailerBtn) trailerBtn.style.display = 'none';
+            updateDetailWatchlistBtn(initialItem.id);
             modal.classList.add('active');
 
             try {
@@ -13659,11 +13713,12 @@
         // STREAMING & SERVER CONTROL (STREMIO ADDONS + ARTPLAYER VOD)
         // -------------------------------------------------------------
         let activeStreamSession = null;
+        let streamResolutionSeq = 0;
 
         async function startStreamingMedia(params) {
             closeDetailModal();
-            closeSourcesModal();
 
+            const reqSeq = ++streamResolutionSeq;
             const isMovie = (params.type === 'movie' || (params.item && params.item.type === 'movie'));
             const season = params.season || 1;
             const episode = params.episode || 1;
@@ -13689,10 +13744,12 @@
             let streams = [];
 
             if (directStream) {
+                closeSourcesModal();
                 streams = Array.isArray(params.directStreams) && params.directStreams.length > 0
                     ? params.directStreams
                     : [directStream];
             } else if (typeof params.forcedServerIndex === 'number' && window.SourcesEngine) {
+                closeSourcesModal();
                 streams = window.SourcesEngine.getWebStreams({
                     type: isMovie ? 'movie' : 'series',
                     tmdbId: params.item.id || params.item.tmdbId,
@@ -13702,7 +13759,23 @@
                 });
                 directStream = streams[params.forcedServerIndex] || streams[0] || null;
             } else if (window.SourcesEngine && typeof window.SourcesEngine.getAllStreams === 'function') {
-                showOverlay(`Resolving Stremio addon streams for ${displayTitle}...`);
+                // Show loading state immediately in Sources modal so user sees instant feedback on any tab
+                const modal = document.getElementById('sourcesModal');
+                const titleEl = document.getElementById('sourcesModalTitle');
+                const subEl = document.getElementById('sourcesModalSubtitle');
+                const sBadge = document.getElementById('streamsCountBadge');
+                const tBadge = document.getElementById('torrentsCountBadge');
+                const sList = document.getElementById('streamsList');
+                const tList = document.getElementById('torrentsList');
+                if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
+                if (titleEl) titleEl.textContent = displayTitle;
+                if (subEl) subEl.textContent = isMovie ? 'Resolving Stremio Addon Streams...' : `Season ${season} • Episode ${episode}`;
+                if (sBadge) sBadge.textContent = '...';
+                if (tBadge) tBadge.textContent = '...';
+                if (sList) sList.innerHTML = '<div style="text-align: center; padding: 30px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Querying Stremio stream addons...</span></div>';
+                if (tList) tList.innerHTML = '<div style="text-align: center; padding: 30px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Querying Stremio stream addons...</span></div>';
+                if (modal) modal.classList.add('active');
+
                 const resolved = await window.SourcesEngine.getAllStreams({
                     type: isMovie ? 'movie' : 'series',
                     stremioId,
@@ -13712,13 +13785,14 @@
                     episode,
                     title: params.item.title
                 });
-                hideOverlay();
+                if (reqSeq !== streamResolutionSeq) return;
 
                 console.info(`[VOD] Resolved streams for ${displayTitle}: targetId=${resolved.targetId || 'none'} direct=${resolved.directStreams.length} torrents=${resolved.torrentStreams.length} external=${resolved.externalStreams.length} errors=${(resolved.errors || []).length}`);
                 if (Array.isArray(resolved.errors) && resolved.errors.length > 0) {
                     resolved.errors.forEach(err => console.warn(`[Stremio] ${err.addonName}: ${err.error}`));
                 }
                 if (resolved.directStreams.length === 1 && resolved.torrentStreams.length === 0 && resolved.externalStreams.length === 0) {
+                    closeSourcesModal();
                     directStream = resolved.directStreams[0];
                     streams = resolved.directStreams;
                 } else {
@@ -13730,6 +13804,7 @@
                     return;
                 }
             } else if (window.SourcesEngine) {
+                closeSourcesModal();
                 streams = window.SourcesEngine.getWebStreams({
                     type: isMovie ? 'movie' : 'series',
                     tmdbId: params.item.id || params.item.tmdbId,
@@ -13959,6 +14034,7 @@
         }
 
         async function openSourcesModal(params) {
+            if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
             const modal = document.getElementById('sourcesModal');
             const titleEl = document.getElementById('sourcesModalTitle');
             const subEl = document.getElementById('sourcesModalSubtitle');

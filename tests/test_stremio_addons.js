@@ -772,3 +772,25 @@ test('17. M3U url-tvg/tvg-chno/rtsp/language fix, XMLTV timezone offset parsing 
     assert.ok(javaSrc.includes('Skipping auto-PiP on user leave'), 'onUserLeaveHint gates auto-PiP on active playback');
     assert.ok(javaSrc.includes('START_TAG') && javaSrc.includes('XmlPullParser'), 'Streaming XmlPullParser implemented');
 });
+
+test('18. Tab switching hides #paneLive full-screen, modals stay above top bar & unpaused by zero-overdraw, and APKs stay in StreamSutra folder', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const buildSh = fs.readFileSync(path.resolve(__dirname, '../build_apk.sh'), 'utf8');
+
+    // #paneLive must only display flex when .active (no bare #paneLive { display: flex !important; } overriding inactive state)
+    assert.ok(!/(^|\n)\s*#paneLive\s*\{[^}]*display:\s*flex\s*!important/m.test(html), '#paneLive must not force display:flex when inactive');
+    assert.ok(html.includes('.tab-pane:not(.active)'), 'Inactive tab panes explicitly hidden');
+    assert.ok(html.includes('#paneLive.active'), '#paneLive uses .active selector in media queries');
+
+    // Modal overlays sit above ott-top-bar (z-index 1200) and animations aren't paused by hud-zero-overdraw
+    assert.ok(html.includes('@keyframes slideUp'), '@keyframes slideUp defined for .detail-sheet');
+    assert.ok(/\.detail-modal-overlay[\s\S]*?z-index:\s*10050/.test(html), 'detailModal z-index >= 10050');
+    assert.ok(/\.sources-modal-overlay[\s\S]*?z-index:\s*10050/.test(html), 'sourcesModal z-index >= 10050');
+    assert.ok(html.includes('body.hud-zero-overdraw #paneLive *:not(.spinner)'), 'hud-zero-overdraw paused scope limited to #paneLive so modals animate smoothly');
+    assert.ok(html.includes('const isLiveTabActive = (typeof activeTab === \'undefined\' || activeTab === \'paneLive\')'));
+
+    // Build script copies Download APK inside StreamSutra folder
+    assert.ok(buildSh.includes('/sdcard/Download/StreamSutra/StreamSutra.apk'));
+});

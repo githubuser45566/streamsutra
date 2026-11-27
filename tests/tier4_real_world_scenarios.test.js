@@ -232,7 +232,7 @@ test('T4.09 [Scenario 9: Complete Build, Package & Verification Pipeline]', () =
     assert.strictEqual(script.usesJavac, true);
     assert.strictEqual(script.usesD8, true);
 
-    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra.apk') ? '/sdcard/Download/StreamSutra.apk' : '/sdcard/Download/LiveTV.apk');
+    const targetApk = fs.existsSync(APK_PATH) ? APK_PATH : (fs.existsSync('/sdcard/Download/StreamSutra/StreamSutra.apk') ? '/sdcard/Download/StreamSutra/StreamSutra.apk' : '/sdcard/Download/StreamSutra.apk');
     if (fs.existsSync(targetApk)) {
         const apkRes = ApkVerifier.verifyApkFile(targetApk);
         assert.strictEqual(apkRes.v1Scheme, true);

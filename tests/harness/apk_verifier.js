@@ -60,7 +60,7 @@ class ApkVerifier {
             usesZipalign: content.includes('zipalign'),
             usesApksigner: content.includes('apksigner sign'),
             usesDynamicVersioning: content.includes('versionName') || content.includes('versionCode'),
-            copiesToSdcard: content.includes('/sdcard/Download/StreamSutra.apk') || content.includes('/sdcard/Download/LiveTV.apk'),
+            copiesToSdcard: content.includes('/sdcard/Download/StreamSutra/StreamSutra.apk') || content.includes('/sdcard/Download/StreamSutra.apk') || content.includes('/sdcard/Download/LiveTV.apk'),
             content
         };
     }

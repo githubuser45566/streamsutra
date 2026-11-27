@@ -84,16 +84,18 @@ echo "=== STEP 9: Verifying APK signature ==="
 apksigner verify --verbose "$OUT_APK"
 zipalign -c -v 4 "$OUT_APK"
 
-echo "=== STEP 10: Copying APK to /sdcard/Download/ ==="
+echo "=== STEP 10: Copying APK to /sdcard/Download/StreamSutra/ ==="
 if [ -d "/sdcard/Download" ]; then
-  cp -f "$OUT_APK" /sdcard/Download/StreamSutra.apk
-  chmod 644 /sdcard/Download/StreamSutra.apk
-  echo "✔ Successfully copied to /sdcard/Download/StreamSutra.apk"
+  mkdir -p /sdcard/Download/StreamSutra
+  cp -f "$OUT_APK" /sdcard/Download/StreamSutra/StreamSutra.apk
+  chmod 644 /sdcard/Download/StreamSutra/StreamSutra.apk
+  rm -f /sdcard/Download/StreamSutra.apk
+  echo "✔ Successfully copied to /sdcard/Download/StreamSutra/StreamSutra.apk"
 fi
 
 echo "=========================================================="
 echo "🎉 SUCCESS: StreamSutra v1.2.0 Built & Signed Successfully!"
 echo "📍 App APK: $OUT_APK"
-echo "📍 Download Path: /sdcard/Download/StreamSutra.apk"
-ls -lh "$OUT_APK"
+echo "📍 Download Path: /sdcard/Download/StreamSutra/StreamSutra.apk"
+ls -lh "$OUT_APK" /sdcard/Download/StreamSutra/StreamSutra.apk 2>/dev/null || ls -lh "$OUT_APK"
 echo "=========================================================="
