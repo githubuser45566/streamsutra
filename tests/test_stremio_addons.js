@@ -988,3 +988,24 @@ test('20. Persistent player dock stays visible on Movies/Series tabs and returni
     assert.strictEqual(vlcBoundsCalls.length, 1);
     assert.strictEqual(vlcBoundsCalls[0].v, true, 'VLC video remains visible on Movies tab');
 });
+
+test('21. Fullscreen hides non-Live active panes above player, Artplayer subtitle wrapper has no dark strip, and closing PiP finishes app', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const javaSrc = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
+
+    // Fullscreen rules must beat .tab-pane:not(#paneLive).active specificity and keep #playerStageHost above panes
+    assert.ok(html.includes('body.is-player-fullscreen .tab-pane:not(#paneLive).active'));
+    assert.ok(html.includes('body.is-player-fullscreen #paneSeries'));
+    assert.ok(/body\.is-player-fullscreen #playerStageHost[\s\S]*?z-index:\s*9998\s*!important/.test(html));
+    assert.ok(html.includes('body.vlc-native-active.is-player-fullscreen'));
+
+    // Empty .art-subtitle wrapper must stay transparent / hidden in VLC mode so it never draws a dark horizontal band
+    assert.ok(/#artplayerMount \.art-subtitle\s*\{[\s\S]*?background:\s*transparent\s*!important/.test(html));
+    assert.ok(html.includes('body.vlc-native-active #artplayerMount .art-subtitle'));
+
+    // Dismissing floating PiP (onStop while in PiP -> onPictureInPictureModeChanged(false)) finishes task cleanly
+    assert.ok(javaSrc.includes('mStoppedWhileInPip'));
+    assert.ok(javaSrc.includes('finishAndRemoveTask()'));
+});

@@ -91,6 +91,7 @@ public class MainActivity extends Activity {
     private volatile boolean mVlcActive = false;
     private boolean mVlcResumeOnForeground = false;
     private volatile boolean mJsPlaybackActive = false;
+    private volatile boolean mStoppedWhileInPip = false;
     private boolean mLastVlcIsSeekable = false;
     private int mVlcVolume = 100;
     private boolean mVlcMuted = false;
@@ -1666,6 +1667,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 mIsInPiP = true;
+                mStoppedWhileInPip = false;
                 if (mCustomView != null) {
                     hideCustomFullscreenView();
                 }
@@ -1722,6 +1724,22 @@ public class MainActivity extends Activity {
         mIsInPiP = isInPictureInPictureMode;
         mLastPtsWallMs = System.currentTimeMillis();
         AppLogger.log("PiP", "onPictureInPictureModeChanged: " + isInPictureInPictureMode);
+        if (isInPictureInPictureMode) {
+            mStoppedWhileInPip = false;
+        } else if (mStoppedWhileInPip) {
+            mStoppedWhileInPip = false;
+            AppLogger.log("PiP", "Floating PiP dismissed by user — stopping playback and closing app");
+            stopVlcPlayback(false);
+            if (mWebView != null) {
+                try { mWebView.onPause(); } catch (Exception ignored) {}
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                finishAndRemoveTask();
+            } else {
+                finish();
+            }
+            return;
+        }
         if (mVlcActive) {
             if (isInPictureInPictureMode) {
                 if (mWebView != null) mWebView.setVisibility(View.INVISIBLE);
@@ -2523,6 +2541,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        mStoppedWhileInPip = false;
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         AppLogger.log("Lifecycle", "onStop (PiP: " + mIsInPiP + ")");
@@ -2530,7 +2554,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             inPip = isInPictureInPictureMode();
         }
-        if (!inPip && !mIsInPiP) {
+        if (inPip || mIsInPiP) {
+            mStoppedWhileInPip = true;
+        } else {
             stopOpeningWatchdog();
             stopPtsWatchdog();
             setPlayerKeepScreenOn(false);

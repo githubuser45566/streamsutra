@@ -85,7 +85,13 @@
 
         /* Hide all tab panes so they never paint over PiP */
         body.is-pip .tab-pane,
-        body.is-pip .tab-pane:not(#paneLive) {
+        body.is-pip .tab-pane.active,
+        body.is-pip .tab-pane:not(#paneLive),
+        body.is-pip .tab-pane:not(#paneLive).active,
+        body.is-pip #paneLive,
+        body.is-pip #paneMovies,
+        body.is-pip #paneSeries,
+        body.is-pip #paneLibrary {
             display: none !important;
         }
 
@@ -177,7 +183,14 @@
         body.vlc-native-active.is-pip .ott-tv-col-player,
         body.vlc-native-active.is-pip #playerContainer,
         body.vlc-native-active.is-pip #artplayerMount,
-        body.vlc-native-active.is-pip .art-video-player {
+        body.vlc-native-active.is-pip .art-video-player,
+        body.vlc-native-active.is-player-fullscreen,
+        body.vlc-native-active.is-player-fullscreen .tab-content,
+        body.vlc-native-active.is-player-fullscreen #playerStageHost,
+        body.vlc-native-active.is-player-fullscreen .ott-tv-col-player,
+        body.vlc-native-active.is-player-fullscreen #playerContainer,
+        body.vlc-native-active.is-player-fullscreen #artplayerMount,
+        body.vlc-native-active.is-player-fullscreen .art-video-player {
             background: transparent !important;
             background-color: transparent !important;
         }
@@ -377,6 +390,13 @@
         body.is-player-fullscreen .stream-server-bar,
         body.is-player-fullscreen .bottom-nav,
         body.is-player-fullscreen .tab-pane,
+        body.is-player-fullscreen .tab-pane.active,
+        body.is-player-fullscreen .tab-pane:not(#paneLive).active,
+        body.is-player-fullscreen #paneLive,
+        body.is-player-fullscreen #paneLive.active,
+        body.is-player-fullscreen #paneMovies,
+        body.is-player-fullscreen #paneSeries,
+        body.is-player-fullscreen #paneLibrary,
         body.is-player-fullscreen .ott-tv-col-categories,
         body.is-player-fullscreen .ott-tv-col-channels,
         body.is-player-fullscreen .ott-now-playing-panel {
@@ -395,6 +415,7 @@
             padding: 0 !important;
             border: none !important;
             overflow: hidden !important;
+            z-index: 9998 !important;
         }
         .player-container.is-fullscreen {
             position: fixed !important;
@@ -1491,14 +1512,6 @@
             height: 100%;
             overflow: hidden;
             padding-bottom: 0;
-        }
-
-        .tab-pane:not(#paneLive).active {
-            display: block !important;
-            height: 100% !important;
-            overflow-y: auto !important;
-            -webkit-overflow-scrolling: touch !important;
-            padding-bottom: 84px !important;
         }
 
         /* FIXED DARK GLASSMORPHISM BOTTOM NAVIGATION BAR */
@@ -5766,10 +5779,19 @@
         }
         #artplayerMount .art-subtitle {
             bottom: 48px !important;
-            padding: 4px 10px !important;
+            padding: 0 5% !important;
             text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95), 0 0 2px #000 !important;
-            background: rgba(0, 0, 0, 0.52);
+            background: transparent !important;
+        }
+        #artplayerMount .art-subtitle > * {
+            display: inline-block;
+            background: rgba(0, 0, 0, 0.58);
+            padding: 2px 8px;
             border-radius: 6px;
+        }
+        body.vlc-native-active #artplayerMount .art-subtitle,
+        #artplayerMount .art-subtitle:empty {
+            display: none !important;
         }
 
         /* 4. Multi-View Split Screen Container */
