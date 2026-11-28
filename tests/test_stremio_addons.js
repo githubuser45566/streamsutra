@@ -1025,3 +1025,24 @@ test('22. Consolidated single Audio & Subtitles menu without bottom music button
     assert.ok(/#audioTrackModal \.modal-body\s*\{[\s\S]*?display:\s*block\s*!important/.test(html));
     assert.ok(/\.track-opt-btn\s*\{[\s\S]*?flex-shrink:\s*0/.test(html));
 });
+
+test('23. Non-blocking LibVLC background executor prevents UI ANRs & Stremio Addons modal uses single-row tabs without nested scroll clipping', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const javaSrc = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
+
+    // MainActivity runs heavy LibVLC lifecycle operations off the UI thread and grants 15s VOD stall grace
+    assert.ok(javaSrc.includes('mVlcEngineExecutor'), 'Dedicated LibVLC background executor present');
+    assert.ok(javaSrc.includes('mVlcPlaySeq'), 'Monotonic play sequence guards stale stops/starts');
+    assert.ok(javaSrc.includes('PTS_STALL_TIMEOUT_VOD_MS = 15000L'), 'VOD PTS stall grace prevents premature teardowns');
+    assert.ok(/void startVlcPlaybackInternal[\s\S]*?mVlcEngineExecutor\.execute/.test(javaSrc));
+    assert.ok(/void stopVlcPlayback[\s\S]*?mVlcEngineExecutor\.execute/.test(javaSrc));
+
+    // Stremio Addons modal uses 1-row nowrap tabs, unified scroll wrapper, 2x2 preset grid, and dynamic context title
+    assert.ok(/\.ott-source-tabs\s*\{[\s\S]*?flex-wrap:\s*nowrap/.test(html));
+    assert.ok(html.includes('class="ott-source-panes-scroll"'));
+    assert.ok(html.includes('class="stremio-preset-grid"'));
+    assert.ok(!html.includes('id="stremioAddonsList" style="display:flex;flex-direction:column;gap:8px;max-height:220px;'));
+    assert.ok(html.includes('syncSourceModalHeaderForTab'));
+});

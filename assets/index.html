@@ -3725,12 +3725,12 @@
             width: 92%;
             max-width: 540px;
             max-height: 88vh;
-            overflow-y: auto;
+            overflow: hidden;
             margin: auto;
-            padding: 20px;
+            padding: 16px 18px;
             display: flex;
             flex-direction: column;
-            gap: 14px;
+            gap: 10px;
             box-shadow: 0 16px 40px rgba(0, 0, 0, 0.8);
             color: #f8fafc;
         }
@@ -3739,6 +3739,7 @@
             display: flex;
             align-items: center;
             justify-content: space-between;
+            flex-shrink: 0;
         }
 
         .ott-source-title-row {
@@ -3774,22 +3775,31 @@
             display: flex;
             align-items: center;
             gap: 6px;
+            flex-shrink: 0;
+            word-break: break-word;
         }
 
         .ott-source-tabs {
             display: flex;
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            scrollbar-width: none;
+            -webkit-overflow-scrolling: touch;
             gap: 6px;
             border-bottom: 1px solid rgba(255, 255, 255, 0.08);
             padding-bottom: 8px;
+            flex-shrink: 0;
+        }
+        .ott-source-tabs::-webkit-scrollbar {
+            display: none;
         }
 
         .ott-source-tab-btn {
-            flex: 1 1 auto;
+            flex: 0 0 auto;
             background: rgba(255, 255, 255, 0.04);
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 8px;
-            padding: 7px 10px;
+            padding: 7px 11px;
             color: #94a3b8;
             font-size: 11px;
             font-weight: 600;
@@ -3802,6 +3812,34 @@
             background: #007aff;
             color: #fff;
             border-color: #007aff;
+        }
+
+        .ott-source-panes-scroll {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+            padding-right: 2px;
+        }
+
+        .stremio-preset-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 6px;
+            margin: 6px 0 10px;
+        }
+        .stremio-preset-grid .ott-preset-chip {
+            margin: 0;
+            width: 100%;
+            text-align: center;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .stremio-preset-chip.is-installed {
+            border-color: rgba(76, 217, 100, 0.45) !important;
+            color: #86efac !important;
+            background: rgba(76, 217, 100, 0.08) !important;
         }
 
         /* Stremio Addon Cards & Open-Source Attribution */
@@ -11117,7 +11155,13 @@
             if (savedUrl && iptvInput) iptvInput.value = savedUrl;
 
             // Open & Close
-            const openSourceModal = () => modal.classList.add('active');
+            const openSourceModal = () => {
+                modal.classList.add('active');
+                const activeTabBtn = modal.querySelector('.ott-source-tab-btn.active');
+                if (activeTabBtn && typeof syncSourceModalHeaderForTab === 'function') {
+                    syncSourceModalHeaderForTab(activeTabBtn.dataset.srcTab || 'tabUrl');
+                }
+            };
             const closeSourceModal = () => modal.classList.remove('active');
 
             if (openBtn) openBtn.addEventListener('click', openSourceModal);
@@ -11142,7 +11186,47 @@
                 });
             }
 
-            window.openPlaylistSourceModal = openSourceModal;
+            function syncSourceModalHeaderForTab(target) {
+                const iconEl = document.getElementById('sourceModalIcon');
+                const titleEl = document.getElementById('sourceModalTitle');
+                const badgeEl = document.getElementById('sourceActiveBadge');
+                if (badgeEl && !badgeEl.dataset.mode) {
+                    badgeEl.dataset.iptvBadge = badgeEl.textContent;
+                } else if (badgeEl && badgeEl.dataset.mode === 'iptv') {
+                    badgeEl.dataset.iptvBadge = badgeEl.textContent;
+                }
+                if (target === 'tabAddons') {
+                    if (iconEl) iconEl.textContent = '🧩';
+                    if (titleEl) titleEl.textContent = 'Stremio Addons';
+                    if (badgeEl && window.StremioAddons) {
+                        badgeEl.dataset.mode = 'addons';
+                        const list = window.StremioAddons.getAddons();
+                        const enabledCount = list.filter(a => a.enabled !== false).length;
+                        badgeEl.textContent = `Active: ${enabledCount} of ${list.length} Stremio Addon(s) Enabled • Subtitles Ready`;
+                    }
+                } else if (target === 'tabBackup') {
+                    if (iconEl) iconEl.textContent = '💾';
+                    if (titleEl) titleEl.textContent = 'Profiles & Backup';
+                    if (badgeEl) {
+                        badgeEl.dataset.mode = 'iptv';
+                        if (badgeEl.dataset.iptvBadge) badgeEl.textContent = badgeEl.dataset.iptvBadge;
+                    }
+                } else {
+                    if (iconEl) iconEl.textContent = '⚙️';
+                    if (titleEl) titleEl.textContent = 'IPTV Playlist Sources';
+                    if (badgeEl) {
+                        badgeEl.dataset.mode = 'iptv';
+                        if (badgeEl.dataset.iptvBadge) badgeEl.textContent = badgeEl.dataset.iptvBadge;
+                    }
+                }
+            }
+            window.syncSourceModalHeaderForTab = syncSourceModalHeaderForTab;
+
+            window.openPlaylistSourceModal = function() {
+                const urlTab = document.getElementById('tabBtnUrl');
+                if (urlTab) urlTab.click();
+                openSourceModal();
+            };
             window.openStremioAddonsModal = function() {
                 openSourceModal();
                 const tabBtn = document.getElementById('tabBtnAddons');
@@ -11156,6 +11240,14 @@
                     tabs.forEach(t => t.classList.remove('active'));
                     tab.classList.add('active');
                     const target = tab.dataset.srcTab;
+                    syncSourceModalHeaderForTab(target);
+                    try {
+                        if (typeof tab.scrollIntoView === 'function') {
+                            tab.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+                        }
+                    } catch (e) {}
+                    const panesWrap = modal.querySelector('.ott-source-panes-scroll');
+                    if (panesWrap) panesWrap.scrollTop = 0;
                     const pUrl = document.getElementById('paneSrcUrl');
                     const pFile = document.getElementById('paneSrcFile');
                     const pBuiltin = document.getElementById('paneSrcBuiltin');
@@ -11350,6 +11442,19 @@
             if (!box || !sa) return;
 
             const addons = sa.getAddons();
+            const installedManifests = new Set(addons.map(a => String(a.manifestUrl || '').replace(/\/+$/, '')));
+            document.querySelectorAll('.stremio-preset-chip[data-manifest]').forEach(chip => {
+                const mUrl = String(chip.dataset.manifest || '').replace(/\/+$/, '');
+                const baseLabel = chip.dataset.label || chip.textContent.replace(/^✔\s+/, '');
+                chip.dataset.label = baseLabel;
+                const isInstalled = installedManifests.has(mUrl);
+                chip.classList.toggle('is-installed', isInstalled);
+                chip.textContent = isInstalled ? `✔ ${baseLabel}` : baseLabel;
+            });
+            const addonsTabBtn = document.getElementById('tabBtnAddons');
+            if (addonsTabBtn && addonsTabBtn.classList.contains('active') && typeof window.syncSourceModalHeaderForTab === 'function') {
+                window.syncSourceModalHeaderForTab('tabAddons');
+            }
             if (addons.length === 0) {
                 box.innerHTML = '<div style="font-size:11px;color:#94a3b8;padding:10px;text-align:center;">No Stremio addons installed. Install any manifest URL above or tap a legal preset.</div>';
                 return;
@@ -15393,8 +15498,8 @@
         <div class="ott-source-modal-card">
             <div class="ott-source-modal-header">
                 <div class="ott-source-title-row">
-                    <span style="font-size: 20px;">⚙️</span>
-                    <h3>IPTV Playlist Sources</h3>
+                    <span id="sourceModalIcon" style="font-size: 20px;">⚙️</span>
+                    <h3 id="sourceModalTitle">IPTV Playlist Sources</h3>
                 </div>
                 <button class="ott-modal-close" id="closeSourceModalBtn">✕</button>
             </div>
@@ -15403,7 +15508,7 @@
                 Active: Starter Open Playlist (12 Channels)
             </div>
 
-            <!-- Tab Selection -->
+            <!-- Tab Selection (Single-Row Horizontally Scrollable) -->
             <div class="ott-source-tabs">
                 <button class="ott-source-tab-btn active" data-src-tab="tabUrl" id="tabBtnUrl">🌐 IPTV URL</button>
                 <button class="ott-source-tab-btn" data-src-tab="tabFile" id="tabBtnFile">📁 Local File</button>
@@ -15415,6 +15520,7 @@
                 <button class="ott-source-tab-btn" data-src-tab="tabBackup" id="tabBtnBackup">💾 Profiles & Backup</button>
             </div>
 
+            <div class="ott-source-panes-scroll">
             <!-- TAB 1: IPTV URL -->
             <div class="ott-source-pane active" id="paneSrcUrl">
                 <p class="ott-source-help">Enter any custom M3U / M3U8 streaming playlist URL:</p>
@@ -15533,22 +15639,22 @@
 
             <!-- TAB 5B: STREMIO ADDONS (LEGAL BYOC & OPEN METADATA) -->
             <div class="ott-source-pane" id="paneSrcAddons" style="display:none;">
-                <p class="ott-source-help">Install any legal Stremio v3 addon manifest URL (<code>https://.../manifest.json</code> or <code>stremio://...</code>). Supports Catalogs, Meta, Streams &amp; Subtitles.</p>
+                <p class="ott-source-help">Install any Stremio v3 addon URL (<code>https://.../manifest.json</code> or <code>stremio://...</code>) for Catalogs, Streams &amp; Subtitles.</p>
                 <div style="display:flex;gap:8px;margin-bottom:8px;">
-                    <input type="url" id="stremioManifestInput" class="ott-source-input" placeholder="https://v3-cinemeta.strem.io/manifest.json" style="flex:1;margin:0;">
+                    <input type="url" id="stremioManifestInput" class="ott-source-input" placeholder="Manifest URL (https://.../manifest.json)" style="flex:1;margin:0;">
                     <button id="btnInstallStremioAddon" class="ott-btn-primary" style="width:auto;margin:0;padding:0 14px;white-space:nowrap;">+ Install</button>
                 </div>
 
                 <div class="ott-preset-label">Legal / Open-Source Built-in Addons:</div>
-                <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px;">
-                    <button class="ott-preset-chip stremio-preset-chip" data-manifest="https://v3-cinemeta.strem.io/manifest.json">🎬 Cinemeta (Stremio Official Catalog)</button>
-                    <button class="ott-preset-chip stremio-preset-chip" data-manifest="https://opensubtitles-v3.strem.io/manifest.json">💬 OpenSubtitles v3 (Subtitles)</button>
-                    <button class="ott-preset-chip stremio-preset-chip" data-manifest="builtin://open-cinema/manifest.json">🎥 Open Cinema (Blender CC-BY)</button>
-                    <button class="ott-preset-chip" id="btnResetStremioDefaults" style="color:#38bdf8;">↺ Reset Legal Defaults</button>
+                <div class="stremio-preset-grid">
+                    <button class="ott-preset-chip stremio-preset-chip" data-manifest="https://v3-cinemeta.strem.io/manifest.json">🎬 Cinemeta</button>
+                    <button class="ott-preset-chip stremio-preset-chip" data-manifest="https://opensubtitles-v3.strem.io/manifest.json">💬 OpenSubtitles v3</button>
+                    <button class="ott-preset-chip stremio-preset-chip" data-manifest="builtin://open-cinema/manifest.json">🎥 Open Cinema</button>
+                    <button class="ott-preset-chip" id="btnResetStremioDefaults" style="color:#38bdf8;">↺ Reset Defaults</button>
                 </div>
 
                 <div class="ott-preset-label">Installed Stremio Addons:</div>
-                <div id="stremioAddonsList" style="display:flex;flex-direction:column;gap:8px;max-height:220px;overflow-y:auto;margin:6px 0 10px;"></div>
+                <div id="stremioAddonsList" style="display:flex;flex-direction:column;gap:8px;margin:6px 0 10px;"></div>
 
                 <details style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:10px;margin-bottom:10px;">
                     <summary style="cursor:pointer;font-size:12px;font-weight:700;color:#cbd5e1;">⚙️ Optional BYOC Integrations (TMDb Key / TorrServe)</summary>
@@ -15588,6 +15694,7 @@
                     <button id="btnExportBackup" class="ott-btn-primary" style="flex:1;">📤 Export Backup JSON</button>
                     <button id="btnImportBackup" class="ott-btn-secondary" style="flex:1;">📥 Import Backup JSON</button>
                 </div>
+            </div>
             </div>
         </div>
     </div>

@@ -120,9 +120,13 @@ public class MainActivity extends Activity {
     private long mLastStallRecordedMs = 0;
     private volatile int mLastFetchHttpStatus = 0;
     private final ExecutorService mSubtitleExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService mVlcEngineExecutor = Executors.newSingleThreadExecutor();
     private volatile long mSubtitleLoadSeq = 0;
+    private volatile long mVlcPlaySeq = 0;
+    private volatile float mLastBufferingPct = -1f;
     private final List<Long> mVlcStallTimestamps = new ArrayList<>();
     private static final long PTS_STALL_TIMEOUT_MS = 4500L;
+    private static final long PTS_STALL_TIMEOUT_VOD_MS = 15000L;
     private static final long OPENING_TIMEOUT_MS = 9000L;
     private static final long OPENING_TIMEOUT_VOD_MS = 25000L;
     private static final long STALL_COOLDOWN_MS = 2500L;
@@ -696,43 +700,50 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void vlcPause(boolean pause) {
-            runOnUiThread(() -> {
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
-                    try {
-                        if (pause && mVlcPlayer.isPlaying()) {
-                            mVlcPlayer.pause();
-                        } else if (!pause && !mVlcPlayer.isPlaying()) {
-                            mVlcPlayer.play();
-                        }
-                    } catch (Exception e) {
-                        AppLogger.log("LibVLC", "vlcPause error: " + e.getMessage());
+            final long seq = mVlcPlaySeq;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq != mVlcPlaySeq || !mVlcActive || player == null || player.isReleased()) return;
+                try {
+                    if (pause && player.isPlaying()) {
+                        player.pause();
+                    } else if (!pause && !player.isPlaying()) {
+                        mLastPtsWallMs = System.currentTimeMillis();
+                        player.play();
                     }
+                } catch (Exception e) {
+                    AppLogger.log("LibVLC", "vlcPause error: " + e.getMessage());
                 }
             });
         }
 
         @JavascriptInterface
         public void vlcSeekMs(long timeMs) {
-            runOnUiThread(() -> {
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcActive) {
-                    try {
-                        long target = Math.max(0, timeMs);
-                        mVlcPlayer.setTime(target);
-                    } catch (Exception e) {
-                        AppLogger.log("LibVLC", "vlcSeekMs error: " + e.getMessage());
-                    }
+            final long seq = mVlcPlaySeq;
+            final long target = Math.max(0, timeMs);
+            mLastPtsWallMs = System.currentTimeMillis();
+            mLastPtsMs = target;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq != mVlcPlaySeq || !mVlcActive || player == null || player.isReleased()) return;
+                try {
+                    player.setTime(target);
+                } catch (Exception e) {
+                    AppLogger.log("LibVLC", "vlcSeekMs error: " + e.getMessage());
                 }
             });
         }
 
         @JavascriptInterface
         public void vlcSetRate(float rate) {
-            runOnUiThread(() -> {
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
-                    try {
-                        mVlcPlayer.setRate(Math.max(0.25f, Math.min(4.0f, rate)));
-                    } catch (Exception ignored) {}
-                }
+            final long seq = mVlcPlaySeq;
+            final float clampedRate = Math.max(0.25f, Math.min(4.0f, rate));
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq != mVlcPlaySeq || player == null || player.isReleased()) return;
+                try {
+                    player.setRate(clampedRate);
+                } catch (Exception ignored) {}
             });
         }
 
@@ -929,7 +940,10 @@ public class MainActivity extends Activity {
                 return;
             }
             long now = System.currentTimeMillis();
-            if (mLastPtsWallMs > 0 && (now - mLastPtsWallMs) > PTS_STALL_TIMEOUT_MS) {
+            long stallTimeoutMs = (mLastVlcIsSeekable || "vod".equals(mLastVlcBufferProfile))
+                ? PTS_STALL_TIMEOUT_VOD_MS
+                : PTS_STALL_TIMEOUT_MS;
+            if (mLastPtsWallMs > 0 && (now - mLastPtsWallMs) > stallTimeoutMs) {
                 long stalledMs = now - mLastPtsWallMs;
                 mLastPtsWallMs = now;
                 if (mPtsWatchdogRetries < 3) {
@@ -938,7 +952,7 @@ public class MainActivity extends Activity {
                         mLastVlcBufferProfile = "jitter-shield";
                     }
                     AppLogger.log("LibVLC-Watchdog", "PTS stalled for " + stalledMs + "ms (retry " + mPtsWatchdogRetries + "/3, profile=" + mLastVlcBufferProfile + "), triggering clean auto-reconnect");
-                    long resumeSec = (mVlcPlayer.getLength() > 0 && mLastPtsMs > 10000) ? (mLastPtsMs / 1000) : mLastVlcStartSec;
+                    long resumeSec = (mLastVlcIsSeekable && mLastPtsMs > 10000) ? (mLastPtsMs / 1000) : mLastVlcStartSec;
                     startVlcPlaybackInternal(mLastVlcRawUrl, mLastVlcTitle, resumeSec, mVlcAspectMode, mVlcRetriedNoRef, mLastVlcBufferProfile);
                     return;
                 } else {
@@ -1037,7 +1051,12 @@ public class MainActivity extends Activity {
                         break;
                     case MediaPlayer.Event.Buffering:
                         float bufPct = event.getBuffering();
-                        if (mVlcIsPlaying && mLastPtsMs > 0 && bufPct < 100f) {
+                        if (bufPct >= 0f && Math.abs(bufPct - mLastBufferingPct) >= 1f) {
+                            mLastBufferingPct = bufPct;
+                            // Reset PTS stall clock while network buffering makes active progress
+                            mLastPtsWallMs = System.currentTimeMillis();
+                        }
+                        if (mVlcIsPlaying && mLastPtsMs > 0 && bufPct < 100f && !"vod".equals(mLastVlcBufferProfile)) {
                             recordVlcStallAndMaybeEscalate();
                         }
                         emitVlcJsEvent("buffering", Math.round(bufPct), mVlcPlayer.getLength(), !mVlcPlayer.isPlaying());
@@ -1045,6 +1064,7 @@ public class MainActivity extends Activity {
                     case MediaPlayer.Event.Playing:
                         mVlcIsPlaying = true;
                         mOpeningWatchdogRetries = 0;
+                        mLastBufferingPct = -1f;
                         stopOpeningWatchdog();
                         long totalLen = mVlcPlayer.getLength();
                         mLastVlcIsSeekable = mVlcPlayer.isSeekable() || totalLen > 0;
@@ -1174,6 +1194,7 @@ public class MainActivity extends Activity {
 
     private void startVlcPlaybackInternal(String rawUrl, String title, long startAtSec, String aspectMode, boolean skipReferer, String bufferProfile) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) return;
+        final long playSeq = ++mVlcPlaySeq;
         mSubtitleLoadSeq++;
         try {
             ensureVlcPlayer();
@@ -1183,6 +1204,7 @@ public class MainActivity extends Activity {
             mVlcIsPlaying = false;
             mLastPtsMs = -1;
             mLastPtsWallMs = 0;
+            mLastBufferingPct = -1f;
             mVlcAspectMode = (aspectMode != null && !aspectMode.isEmpty()) ? aspectMode : "contain";
             if (mWebView != null) {
                 if (!mIsInPiP) mWebView.setVisibility(View.VISIBLE);
@@ -1208,70 +1230,102 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception ignored) {}
             }
-            String cleanUrl = stripInternalProxyParams(rawUrl);
+            final String cleanUrl = stripInternalProxyParams(rawUrl);
             mLastVlcRawUrl = rawUrl;
             mLastVlcCleanUrl = cleanUrl;
             mLastVlcTitle = title != null ? title : "VOD";
             mLastVlcStartSec = startAtSec;
             mLastVlcCustomRef = customRef;
             mLastVlcCustomHdrs = customHdrs;
-            String effectiveProfile = (bufferProfile != null && !bufferProfile.isEmpty())
+            final String effectiveProfile = (bufferProfile != null && !bufferProfile.isEmpty())
                 ? bufferProfile
                 : ((startAtSec > 0) ? "vod" : "fast-zap");
             mLastVlcBufferProfile = effectiveProfile;
-
-            if (mVlcPlayer.isPlaying()) {
-                mVlcPlayer.stop();
-            }
-            Media media;
-            synchronized (mVlcMediaLock) {
-                if (mCurrentVlcMedia != null) {
-                    try { mCurrentVlcMedia.release(); } catch (Exception ignored) {}
-                    mCurrentVlcMedia = null;
-                }
-                media = new Media(mLibVlc, Uri.parse(cleanUrl));
-                media.setHWDecoderEnabled(true, false);
-                if ("vod".equals(effectiveProfile)) {
-                    media.addOption(":network-caching=2500");
-                    media.addOption(":file-caching=1500");
-                } else if ("jitter-shield".equals(effectiveProfile)) {
-                    media.addOption(":network-caching=2000");
-                    media.addOption(":live-caching=1800");
-                } else {
-                    media.addOption(":network-caching=750");
-                    media.addOption(":live-caching=600");
-                }
-                media.addOption(":http-reconnect");
-                String effectiveUa = (customUa != null && !customUa.isEmpty())
-                    ? customUa
-                    : "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
-                media.addOption(":http-user-agent=" + effectiveUa);
-                if (customRef != null && !customRef.isEmpty()) {
-                    media.addOption(":http-referrer=" + customRef);
-                }
-                if (startAtSec > 10 && "vod".equals(effectiveProfile)) {
-                    media.addOption(":start-time=" + startAtSec);
-                }
-                mCurrentVlcMedia = media;
-            }
+            final String finalUa = (customUa != null && !customUa.isEmpty())
+                ? customUa
+                : "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+            final String finalRef = customRef;
+            final String safeTitle = mLastVlcTitle;
 
             mVlcVideoW = 0;
             mVlcVideoH = 0;
-            mVlcPlayer.setMedia(media);
-            try {
-                mVlcPlayer.setVolume(mVlcMuted ? 0 : mVlcVolume);
-            } catch (Exception ignored) {}
             startOpeningWatchdog();
-            mVlcPlayer.play();
-            AppLogger.log("LibVLC", "Playing natively (" + mLastVlcTitle + ", profile=" + effectiveProfile + "): " + cleanUrl);
+
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                final LibVLC libVlc = mLibVlc;
+                if (playSeq != mVlcPlaySeq || !mVlcActive || player == null || player.isReleased() || libVlc == null) {
+                    return;
+                }
+                try {
+                    if (player.isPlaying()) {
+                        // Blocking native stop() runs on background thread so the UI thread never ANRs
+                        player.stop();
+                    }
+                    if (playSeq != mVlcPlaySeq || !mVlcActive || player.isReleased()) {
+                        return;
+                    }
+                    Media media;
+                    synchronized (mVlcMediaLock) {
+                        if (mCurrentVlcMedia != null) {
+                            try { mCurrentVlcMedia.release(); } catch (Exception ignored) {}
+                            mCurrentVlcMedia = null;
+                        }
+                        if (playSeq != mVlcPlaySeq || !mVlcActive) return;
+                        media = new Media(libVlc, Uri.parse(cleanUrl));
+                        media.setHWDecoderEnabled(true, false);
+                        if ("vod".equals(effectiveProfile)) {
+                            media.addOption(":network-caching=2500");
+                            media.addOption(":file-caching=1500");
+                        } else if ("jitter-shield".equals(effectiveProfile)) {
+                            media.addOption(":network-caching=2000");
+                            media.addOption(":live-caching=1800");
+                        } else {
+                            media.addOption(":network-caching=750");
+                            media.addOption(":live-caching=600");
+                        }
+                        media.addOption(":http-reconnect");
+                        media.addOption(":http-user-agent=" + finalUa);
+                        if (finalRef != null && !finalRef.isEmpty()) {
+                            media.addOption(":http-referrer=" + finalRef);
+                        }
+                        if (startAtSec > 10 && "vod".equals(effectiveProfile)) {
+                            media.addOption(":start-time=" + startAtSec);
+                        }
+                        mCurrentVlcMedia = media;
+                    }
+                    if (playSeq != mVlcPlaySeq || !mVlcActive || player.isReleased()) return;
+                    player.setMedia(media);
+                    try {
+                        player.setVolume(mVlcMuted ? 0 : mVlcVolume);
+                    } catch (Exception ignored) {}
+                    if (playSeq != mVlcPlaySeq || !mVlcActive || player.isReleased()) return;
+                    player.play();
+                    runOnUiThread(() -> {
+                        if (playSeq == mVlcPlaySeq && mVlcActive) {
+                            startOpeningWatchdog();
+                        }
+                    });
+                    AppLogger.log("LibVLC", "Playing natively (" + safeTitle + ", profile=" + effectiveProfile + "): " + cleanUrl);
+                } catch (Exception e) {
+                    AppLogger.log("LibVLC", "startVlcPlayback failed: " + e.getMessage());
+                    runOnUiThread(() -> {
+                        if (playSeq == mVlcPlaySeq) {
+                            stopOpeningWatchdog();
+                            emitVlcJsEvent("error", 0, 0, true);
+                        }
+                    });
+                }
+            });
         } catch (Exception e) {
-            AppLogger.log("LibVLC", "startVlcPlayback failed: " + e.getMessage());
+            AppLogger.log("LibVLC", "startVlcPlayback setup failed: " + e.getMessage());
             stopOpeningWatchdog();
             emitVlcJsEvent("error", 0, 0, true);
         }
     }
 
     private void stopVlcPlayback(boolean restoreOpaqueWebView) {
+        final long stopSeq = ++mVlcPlaySeq;
         mSubtitleLoadSeq++;
         mVlcActive = false;
         mVlcIsPlaying = false;
@@ -1283,26 +1337,10 @@ public class MainActivity extends Activity {
         mLastVlcIsSeekable = false;
         mLastPtsMs = -1;
         mLastPtsWallMs = 0;
+        mLastBufferingPct = -1f;
         stopOpeningWatchdog();
         stopPtsWatchdog();
         setPlayerKeepScreenOn(false);
-        if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
-            try {
-                mVlcPlayer.stop();
-                IVLCVout vout = mVlcPlayer.getVLCVout();
-                if (vout.areViewsAttached()) {
-                    vout.detachViews();
-                }
-            } catch (Exception e) {
-                AppLogger.log("LibVLC", "stopVlcPlayback error: " + e.getMessage());
-            }
-        }
-        synchronized (mVlcMediaLock) {
-            if (mCurrentVlcMedia != null) {
-                try { mCurrentVlcMedia.release(); } catch (Exception ignored) {}
-                mCurrentVlcMedia = null;
-            }
-        }
         if (mVlcContainer != null) {
             mVlcContainer.setVisibility(View.GONE);
         }
@@ -1310,6 +1348,34 @@ public class MainActivity extends Activity {
             mWebView.setVisibility(View.VISIBLE);
             mWebView.setBackgroundColor(Color.parseColor("#0A0B10"));
         }
+        mVlcEngineExecutor.execute(() -> {
+            final MediaPlayer player = mVlcPlayer;
+            if (player != null && !player.isReleased()) {
+                try {
+                    player.stop();
+                } catch (Exception e) {
+                    AppLogger.log("LibVLC", "stopVlcPlayback error: " + e.getMessage());
+                }
+                if (stopSeq == mVlcPlaySeq && !mVlcActive) {
+                    runOnUiThread(() -> {
+                        if (stopSeq == mVlcPlaySeq && !mVlcActive && mVlcPlayer != null && !mVlcPlayer.isReleased()) {
+                            try {
+                                IVLCVout vout = mVlcPlayer.getVLCVout();
+                                if (vout.areViewsAttached()) {
+                                    vout.detachViews();
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                    });
+                }
+            }
+            synchronized (mVlcMediaLock) {
+                if (!mVlcActive && mCurrentVlcMedia != null) {
+                    try { mCurrentVlcMedia.release(); } catch (Exception ignored) {}
+                    mCurrentVlcMedia = null;
+                }
+            }
+        });
     }
 
     private void updateVlcContainerBounds(float normX, float normY, float normW, float normH, boolean visible) {
@@ -2533,9 +2599,17 @@ public class MainActivity extends Activity {
             if (mWebView != null) {
                 mWebView.onPause();
             }
-            if (mVlcActive && mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcPlayer.isPlaying()) {
+            if (mVlcActive && mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcIsPlaying) {
                 mVlcResumeOnForeground = true;
-                mVlcPlayer.pause();
+                final long seq = mVlcPlaySeq;
+                mVlcEngineExecutor.execute(() -> {
+                    final MediaPlayer player = mVlcPlayer;
+                    if (seq == mVlcPlaySeq && player != null && !player.isReleased()) {
+                        try {
+                            if (player.isPlaying()) player.pause();
+                        } catch (Exception ignored) {}
+                    }
+                });
             }
         }
     }
@@ -2563,9 +2637,17 @@ public class MainActivity extends Activity {
             if (mWebView != null) {
                 mWebView.onPause();
             }
-            if (mVlcActive && mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcPlayer.isPlaying()) {
+            if (mVlcActive && mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcIsPlaying) {
                 mVlcResumeOnForeground = true;
-                mVlcPlayer.pause();
+                final long seq = mVlcPlaySeq;
+                mVlcEngineExecutor.execute(() -> {
+                    final MediaPlayer player = mVlcPlayer;
+                    if (seq == mVlcPlaySeq && player != null && !player.isReleased()) {
+                        try {
+                            if (player.isPlaying()) player.pause();
+                        } catch (Exception ignored) {}
+                    }
+                });
             }
         }
     }
@@ -2619,7 +2701,14 @@ public class MainActivity extends Activity {
                 AppLogger.log("LibVLC", "Reconnecting live stream on foreground resume: " + mLastVlcTitle);
                 startVlcPlaybackInternal(mLastVlcRawUrl, mLastVlcTitle, 0, mVlcAspectMode, mVlcRetriedNoRef, mLastVlcBufferProfile);
             } else {
-                mVlcPlayer.play();
+                final long seq = mVlcPlaySeq;
+                mLastPtsWallMs = System.currentTimeMillis();
+                mVlcEngineExecutor.execute(() -> {
+                    final MediaPlayer player = mVlcPlayer;
+                    if (seq == mVlcPlaySeq && mVlcActive && player != null && !player.isReleased()) {
+                        try { player.play(); } catch (Exception ignored) {}
+                    }
+                });
             }
         }
     }
@@ -2654,18 +2743,38 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         AppLogger.log("Lifecycle", "onDestroy");
+        ++mVlcPlaySeq;
         mSubtitleLoadSeq++;
+        mVlcActive = false;
+        mVlcIsPlaying = false;
         mSubtitleExecutor.shutdownNow();
         mWatchdogHandler.removeCallbacksAndMessages(null);
-        stopVlcPlayback(false);
-        if (mVlcPlayer != null) {
-            try { mVlcPlayer.release(); } catch (Exception ignored) {}
-            mVlcPlayer = null;
-        }
-        if (mLibVlc != null) {
-            try { mLibVlc.release(); } catch (Exception ignored) {}
-            mLibVlc = null;
-        }
+        final MediaPlayer playerToRelease = mVlcPlayer;
+        final LibVLC libToRelease = mLibVlc;
+        mVlcPlayer = null;
+        mLibVlc = null;
+        mVlcEngineExecutor.execute(() -> {
+            if (playerToRelease != null) {
+                try {
+                    if (!playerToRelease.isReleased()) {
+                        playerToRelease.stop();
+                        playerToRelease.release();
+                    }
+                } catch (Exception ignored) {}
+            }
+            synchronized (mVlcMediaLock) {
+                if (mCurrentVlcMedia != null) {
+                    try { mCurrentVlcMedia.release(); } catch (Exception ignored) {}
+                    mCurrentVlcMedia = null;
+                }
+            }
+            if (libToRelease != null) {
+                try {
+                    if (!libToRelease.isReleased()) libToRelease.release();
+                } catch (Exception ignored) {}
+            }
+        });
+        mVlcEngineExecutor.shutdown();
         if (mWebView != null) {
             mWebView.destroy();
         }
