@@ -61,13 +61,12 @@
             height: 100vh !important;
         }
 
-        /* Explicitly keep video parent hierarchy VISIBLE so the compositor paints frames into PiP surface */
+        /* Explicitly keep player stage VISIBLE so the compositor paints frames into PiP surface */
         body.is-pip,
         body.is-pip main,
         body.is-pip .tab-content,
         body.is-pip #tabContent,
-        body.is-pip #paneLive,
-        body.is-pip .ott-tv-dashboard,
+        body.is-pip #playerStageHost,
         body.is-pip .ott-tv-col-player {
             display: block !important;
             position: fixed !important;
@@ -84,7 +83,8 @@
             z-index: 999990 !important;
         }
 
-        /* Hide other tab panes so they never paint over PiP */
+        /* Hide all tab panes so they never paint over PiP */
+        body.is-pip .tab-pane,
         body.is-pip .tab-pane:not(#paneLive) {
             display: none !important;
         }
@@ -166,16 +166,14 @@
         /* Transparent WebView cutout when native LibVLC TextureView renders underneath */
         body.vlc-native-active,
         body.vlc-native-active .tab-content,
-        body.vlc-native-active #paneLive,
-        body.vlc-native-active .ott-tv-dashboard,
+        body.vlc-native-active #playerStageHost,
         body.vlc-native-active .ott-tv-col-player,
         body.vlc-native-active .player-container,
         body.vlc-native-active #artplayerMount,
         body.vlc-native-active #artplayerMount .art-video-player,
         body.vlc-native-active.is-pip,
         body.vlc-native-active.is-pip .tab-content,
-        body.vlc-native-active.is-pip #paneLive,
-        body.vlc-native-active.is-pip .ott-tv-dashboard,
+        body.vlc-native-active.is-pip #playerStageHost,
         body.vlc-native-active.is-pip .ott-tv-col-player,
         body.vlc-native-active.is-pip #playerContainer,
         body.vlc-native-active.is-pip #artplayerMount,
@@ -188,6 +186,7 @@
         }
         body.vlc-native-active .ott-now-playing-panel,
         body.vlc-native-active .ott-tv-col-channels,
+        body.vlc-native-active #paneLive,
         body.vlc-native-active #paneMovies,
         body.vlc-native-active #paneSeries,
         body.vlc-native-active #paneLibrary {
@@ -377,14 +376,14 @@
         body.is-player-fullscreen .app-update-banner,
         body.is-player-fullscreen .stream-server-bar,
         body.is-player-fullscreen .bottom-nav,
+        body.is-player-fullscreen .tab-pane,
         body.is-player-fullscreen .ott-tv-col-categories,
         body.is-player-fullscreen .ott-tv-col-channels,
         body.is-player-fullscreen .ott-now-playing-panel {
             display: none !important;
         }
         body.is-player-fullscreen .tab-content,
-        body.is-player-fullscreen #paneLive,
-        body.is-player-fullscreen .ott-tv-dashboard,
+        body.is-player-fullscreen #playerStageHost,
         body.is-player-fullscreen .ott-tv-col-player {
             position: fixed !important;
             inset: 0 !important;
@@ -560,6 +559,7 @@
             box-shadow: none !important;
         }
         body.hud-zero-overdraw #paneLive *:not(.spinner),
+        body.hud-zero-overdraw #playerStageHost *:not(.spinner),
         body.hud-zero-overdraw .tv-clock {
             animation-play-state: paused !important;
         }
@@ -1407,20 +1407,65 @@
         /* FULL STREAMING ENTERTAINMENT HUB EXTENSIONS (IMDb & TMDb)     */
         /* ------------------------------------------------------------- */
 
-        /* MAIN TAB CONTENT CONTAINER */
+        /* MAIN TAB CONTENT CONTAINER & PERSISTENT PLAYER DOCK */
         .tab-content {
             flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: row-reverse;
+            overflow: hidden;
+            position: relative;
+        }
+
+        .player-stage-host {
+            flex: 1;
+            min-width: 0;
             display: flex;
             flex-direction: column;
+            background: #050609;
             overflow-y: auto;
-            -webkit-overflow-scrolling: touch;
-            position: relative;
+        }
+        body:not(.tab-is-live) .player-stage-host {
+            flex: 0 0 clamp(320px, 42vw, 540px);
+            border-left: 1px solid var(--ott-border);
+        }
+        body:not(.is-pip):not(.is-player-fullscreen) .player-stage-host.is-dock-dismissed {
+            display: none !important;
+        }
+        .dock-close-btn {
+            display: none;
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.08);
+            color: #cbd5e1;
+            font-size: 12px;
+            font-weight: 700;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            flex-shrink: 0;
+            margin-left: 4px;
+        }
+        .dock-close-btn:hover {
+            background: rgba(239, 68, 68, 0.25);
+            color: #fff;
+            border-color: rgba(239, 68, 68, 0.5);
+        }
+        body:not(.tab-is-live) .dock-close-btn {
+            display: inline-flex;
+        }
+        body:not(.tab-is-live) #epgProgressBarWrap,
+        body:not(.tab-is-live) #epgNextRow {
+            display: none !important;
         }
 
         .tab-pane {
             display: none;
             width: 100%;
             flex: 1;
+            min-width: 0;
             padding-bottom: 74px; /* Clearance for bottom navigation bar */
         }
 
@@ -1431,6 +1476,21 @@
         .tab-pane.active {
             display: flex;
             flex-direction: column;
+        }
+        .tab-pane:not(#paneLive).active {
+            flex: 1;
+            min-width: 0;
+            height: 100%;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+        }
+        #paneLive.active {
+            width: clamp(400px, 46vw, 680px);
+            min-width: 360px;
+            flex: 0 0 auto;
+            height: 100%;
+            overflow: hidden;
+            padding-bottom: 0;
         }
 
         .tab-pane:not(#paneLive).active {
@@ -3976,11 +4036,15 @@
             }
             .tab-content {
                 height: calc(100vh - 44px) !important;
+                flex-direction: row-reverse !important;
                 padding-bottom: 0 !important;
             }
             #paneLive.active {
                 display: flex !important;
                 flex-direction: row !important;
+                width: clamp(340px, 42vw, 560px) !important;
+                min-width: 320px !important;
+                flex: 0 0 auto !important;
                 height: 100% !important;
                 overflow: hidden !important;
             }
@@ -4223,8 +4287,8 @@
         .ott-tv-dashboard {
             display: flex;
             flex-direction: row;
-            height: calc(100vh - 48px);
-            width: 100vw;
+            height: 100%;
+            width: 100%;
             overflow: hidden;
             background: var(--ott-bg);
         }
@@ -4320,12 +4384,12 @@
             color: #07090e;
         }
 
-        /* Column 2: Channels (2 or 3 Channels in a Row) */
         /* Column 2: Channels (1, 2, or 3 Channels in a Row) */
         .ott-tv-col-channels {
-            width: clamp(400px, 46vw, 680px);
-            min-width: 360px;
-            flex-shrink: 0;
+            width: 100%;
+            flex: 1;
+            min-width: 0;
+            height: 100%;
             background: #0d111a;
             border-right: 1px solid var(--ott-border);
             display: flex;
@@ -5132,24 +5196,48 @@
             cursor: pointer;
         }
 
-        /* Mobile Portrait Fallback: Video Stays Sticky On Screen During Scroll */
+        /* Mobile Portrait Fallback: Persistent Video Stays Pinned at Top Across Live TV, Movies & Series */
         @media (orientation: portrait), (max-width: 719px) and (orientation: portrait) {
             .tab-content {
                 flex: 1 !important;
                 min-height: 0 !important;
                 height: calc(100vh - 48px) !important;
+                display: flex !important;
+                flex-direction: column !important;
                 overflow: hidden !important;
+            }
+            .player-stage-host {
+                order: 0 !important;
+                flex: none !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                height: auto !important;
+                border-left: none !important;
+                overflow: visible !important;
+                z-index: 500 !important;
+                background: var(--ott-bg) !important;
+            }
+            body:not(.tab-is-live) .player-stage-host {
+                flex: none !important;
+                width: 100% !important;
+                border-left: none !important;
             }
             .tab-pane:not(#paneLive).active {
                 display: block !important;
-                height: 100% !important;
+                flex: 1 1 0% !important;
+                min-height: 0 !important;
+                height: auto !important;
                 overflow-y: auto !important;
                 -webkit-overflow-scrolling: touch !important;
                 padding-bottom: 84px !important;
             }
             #paneLive.active {
-                height: 100% !important;
-                max-height: 100% !important;
+                width: 100% !important;
+                min-width: 0 !important;
+                flex: 1 1 0% !important;
+                height: auto !important;
+                min-height: 0 !important;
+                max-height: none !important;
                 overflow: hidden !important;
                 padding-bottom: 0 !important;
                 display: flex !important;
@@ -5158,6 +5246,7 @@
             .ott-tv-dashboard {
                 display: flex !important;
                 flex-direction: column !important;
+                width: 100% !important;
                 height: 100% !important;
                 max-height: 100% !important;
                 flex: 1 !important;
@@ -5166,13 +5255,12 @@
                 -webkit-overflow-scrolling: touch !important;
             }
             .ott-tv-col-player {
-                display: contents !important;
+                padding: 0 !important;
+                gap: 0 !important;
+                flex: none !important;
+                overflow: visible !important;
             }
             .player-container {
-                order: 1 !important;
-                position: sticky !important;
-                top: 0 !important;
-                z-index: 500 !important;
                 width: 100% !important;
                 max-width: 100% !important;
                 aspect-ratio: 16 / 9 !important;
@@ -5183,12 +5271,27 @@
                 flex-shrink: 0 !important;
             }
             .ott-now-playing-panel {
-                order: 2 !important;
                 padding: 8px 10px !important;
                 background: var(--ott-surface-1) !important;
                 border-bottom: 1px solid var(--ott-border) !important;
                 flex-shrink: 0 !important;
                 gap: 6px !important;
+                max-width: 100% !important;
+            }
+            body:not(.tab-is-live) .ott-now-playing-panel {
+                padding: 5px 8px !important;
+                gap: 0 !important;
+            }
+            body:not(.tab-is-live) .ott-np-unified-card {
+                padding: 5px 8px !important;
+                gap: 0 !important;
+            }
+            body:not(.tab-is-live) .ott-np-logo-box {
+                width: 30px !important;
+                height: 30px !important;
+            }
+            body:not(.tab-is-live) .ott-np-title {
+                font-size: 13px !important;
             }
             .ott-np-unified-card {
                 padding: 8px 10px !important;
@@ -5223,7 +5326,6 @@
                 display: none !important;
             }
             .ott-tv-col-channels {
-                order: 4 !important;
                 width: 100% !important;
                 max-width: 100% !important;
                 height: auto !important;
@@ -5233,7 +5335,7 @@
             }
             .live-filter-bar {
                 position: sticky !important;
-                top: 56.25vw !important;
+                top: 0 !important;
                 z-index: 450 !important;
                 backdrop-filter: blur(12px) !important;
                 -webkit-backdrop-filter: blur(12px) !important;
@@ -5800,7 +5902,7 @@
         }
     </style>
 </head>
-<body>
+<body class="tab-is-live">
 
             <!-- 1. TV DASHBOARD TOP BAR -->
     <header class="ott-top-bar">
@@ -5853,6 +5955,124 @@
 
         <!-- MAIN TABBED CONTENT CONTAINER -->
     <main class="tab-content" id="tabContent">
+        <!-- PERSISTENT PLAYER STAGE HOST (Remains mounted across Live TV, Movies & Series tabs) -->
+        <div class="player-stage-host" id="playerStageHost">
+            <div class="ott-tv-col-player" id="ottTvColPlayer">
+
+                <!-- 16:9 RESPONSIVE ARTPLAYER VIDEO PLAYER -->
+                <div class="player-container" id="playerContainer">
+                    <div id="artplayerMount" style="width:100%;height:100%;position:relative;"></div>
+                    <iframe id="embedPlayerFrame" class="embed-player-frame" style="display: none;" allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media"></iframe>
+                    
+                    <div id="playerOverlay" class="player-overlay" style="display: none;">
+                        <div class="spinner"></div>
+                        <div id="overlayText">Connecting live stream...</div>
+                    </div>
+
+                    <div id="aspectToast" class="aspect-toast">Aspect: Fit (16:9)</div>
+
+                    <!-- PLAY / PAUSE FLASH BADGE -->
+                    <div class="player-play-flash" id="playerPlayFlash" style="display: none;">
+                        <span id="playerPlayFlashIcon">▶</span>
+                    </div>
+
+                    <!-- DIRECT NUMERIC REMOTE ZAP BADGE (Phase 1) -->
+                    <div class="channel-zap-badge" id="channelZapBadge" style="display: none;">
+                        <span class="zap-hash">#</span><span class="zap-digits" id="zapDigits">1</span>
+                        <span class="zap-channel-name" id="zapChannelName">Live TV</span>
+                    </div>
+
+                    <!-- MULTI-VIEW 2-CHANNEL SPLIT SCREEN CONTAINER (Phase 3) -->
+                    <div class="multi-view-container" id="multiViewContainer" style="display: none;">
+                        <div class="mv-pane focused" id="mvPane1">
+                            <div class="mv-header">
+                                <span class="mv-badge">Primary</span>
+                                <span class="mv-title" id="mvTitle1">Primary Channel</span>
+                                <span class="mv-audio-status" id="mvAudio1">🔊 Audio Focus</span>
+                            </div>
+                            <video id="mvVideo1" class="fit-contain" playsinline></video>
+                        </div>
+                        <div class="mv-pane" id="mvPane2">
+                            <div class="mv-header">
+                                <span class="mv-badge">Secondary</span>
+                                <span class="mv-title" id="mvTitle2">Secondary Channel</span>
+                                <span class="mv-audio-status" id="mvAudio2">🔇 Muted</span>
+                                <button class="mv-switch-btn" id="mvSwitchCh2Btn" title="Change Channel">🔄</button>
+                            </div>
+                            <video id="mvVideo2" class="fit-contain" playsinline muted></video>
+                        </div>
+                        <div class="mv-floating-bar">
+                            <button class="mv-close-btn" id="mvCloseBtn">✕ Exit Multi-View</button>
+                        </div>
+                    </div>
+
+                    <!-- RECENT CHANNELS TRAY / QUICK FLIP (Phase 1) -->
+                    <div class="recent-channels-tray" id="recentChannelsTray">
+                        <div class="recent-tray-header">
+                            <div class="recent-tray-title"><span>🕒</span> Recent Channels</div>
+                            <button class="recent-tray-close" id="closeRecentTrayBtn" title="Close Tray">✕</button>
+                        </div>
+                        <div class="recent-tray-scroll" id="recentTrayScroll"></div>
+                    </div>
+
+                    <!-- Artplayer handles built-in HUD, auto-hide, settings, and gestures -->
+                    <div id="fsHud" style="display:none;" aria-hidden="true">
+                        <span id="fsChannelTitle">Live Stream</span>
+                        <span id="fsProgInfo">LIVE Broadcast</span>
+                    </div>
+
+                    <!-- IN-PLAYER FULLSCREEN CHANNEL DRAWER -->
+                    <div class="ott-fs-drawer" id="fsChannelDrawer">
+                        <div class="ott-fs-drawer-header">
+                            <div class="ott-fs-drawer-title"><span>📺</span> Channels (<span id="fsDrawerCount">0</span>)</div>
+                            <button class="ott-modal-close" id="closeFsDrawerBtn">✕</button>
+                        </div>
+                        <div class="ott-fs-drawer-search">
+                            <input type="text" id="fsDrawerSearchInput" placeholder="Quick filter channels..." autocomplete="off">
+                        </div>
+                        <div class="ott-fs-drawer-channels" id="fsDrawerList"></div>
+                    </div>
+                </div>
+
+                <!-- NOW PLAYING & EPG BANNER -->
+                <div class="ott-now-playing-panel">
+                    <!-- UNIFIED NOW PLAYING & EPG CARD (No Duplicate Channel Names) -->
+                    <div class="ott-np-unified-card" id="epgBanner">
+                        <div class="ott-np-top-row">
+                            <div class="ott-np-logo-box" id="npLogoWrap">
+                                <img id="npLogo" class="now-playing-logo" src="" alt="Logo" style="display: none;">
+                            </div>
+                            <div class="ott-np-info">
+                                <div class="ott-np-title-row">
+                                    <div class="ott-np-title" id="npTitle">NASA TV HD</div>
+                                    <span class="ott-live-badge" id="npLiveBadge">LIVE</span>
+                                    <span class="ott-sleep-badge" id="npSleepBadge" style="display: none;">⏱ 30m</span>
+                                </div>
+                                <div class="ott-np-meta">
+                                    <span id="npCategory" class="ott-np-cat">Science & Space</span>
+                                    <span class="ott-meta-sep">•</span>
+                                    <span id="epgNowTitle" class="ott-np-epg-title">24x7 Live Feed</span>
+                                    <span id="epgNowTime" class="ott-np-epg-time">Live</span>
+                                </div>
+                            </div>
+                            <button id="npFavBtn" class="ott-card-fav-btn btn-fav" title="Toggle Favorite">♡</button>
+                            <button id="btnDismissDockedPlayer" class="dock-close-btn" title="Hide & Pause Player">✕</button>
+                        </div>
+
+                        <!-- Integrated EPG Progress Timeline -->
+                        <div class="epg-progress-bar" id="epgProgressBarWrap">
+                            <div class="epg-progress-fill" id="epgProgressFill" style="width: 100%;"></div>
+                        </div>
+                        <div class="epg-next-row" id="epgNextRow">
+                            <span id="epgNextTitle">⏭ Schedule: 24x7 Live Stream</span>
+                            <button id="openEpgBtn" class="btn-epg-modal" style="display:none;">Full Schedule</button>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
         <!-- TAB 1: LIVE TV (PRO FULL-WIDTH DASHBOARD WITH DYNAMIC MULTI-FILTERS) -->
         <section class="tab-pane active" id="paneLive">
             <div class="ott-tv-dashboard">
@@ -5931,121 +6151,6 @@
                         <p>No channels found matching search.</p>
                         <button id="resetFiltersBtn">Reset Filters</button>
                     </div>
-                </div>
-
-                <!-- COLUMN 3: LIVE PLAYER & EPG OSD (Right Pane in TV, Top in Mobile) -->
-                <div class="ott-tv-col-player">
-                    
-                    <!-- 16:9 RESPONSIVE ARTPLAYER VIDEO PLAYER -->
-                    <div class="player-container" id="playerContainer">
-                        <div id="artplayerMount" style="width:100%;height:100%;position:relative;"></div>
-                        <iframe id="embedPlayerFrame" class="embed-player-frame" style="display: none;" allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media"></iframe>
-                        
-                        <div id="playerOverlay" class="player-overlay" style="display: none;">
-                            <div class="spinner"></div>
-                            <div id="overlayText">Connecting live stream...</div>
-                        </div>
-
-                        <div id="aspectToast" class="aspect-toast">Aspect: Fit (16:9)</div>
-
-                        <!-- PLAY / PAUSE FLASH BADGE -->
-                        <div class="player-play-flash" id="playerPlayFlash" style="display: none;">
-                            <span id="playerPlayFlashIcon">▶</span>
-                        </div>
-
-                        <!-- DIRECT NUMERIC REMOTE ZAP BADGE (Phase 1) -->
-                        <div class="channel-zap-badge" id="channelZapBadge" style="display: none;">
-                            <span class="zap-hash">#</span><span class="zap-digits" id="zapDigits">1</span>
-                            <span class="zap-channel-name" id="zapChannelName">Live TV</span>
-                        </div>
-
-                        <!-- MULTI-VIEW 2-CHANNEL SPLIT SCREEN CONTAINER (Phase 3) -->
-                        <div class="multi-view-container" id="multiViewContainer" style="display: none;">
-                            <div class="mv-pane focused" id="mvPane1">
-                                <div class="mv-header">
-                                    <span class="mv-badge">Primary</span>
-                                    <span class="mv-title" id="mvTitle1">Primary Channel</span>
-                                    <span class="mv-audio-status" id="mvAudio1">🔊 Audio Focus</span>
-                                </div>
-                                <video id="mvVideo1" class="fit-contain" playsinline></video>
-                            </div>
-                            <div class="mv-pane" id="mvPane2">
-                                <div class="mv-header">
-                                    <span class="mv-badge">Secondary</span>
-                                    <span class="mv-title" id="mvTitle2">Secondary Channel</span>
-                                    <span class="mv-audio-status" id="mvAudio2">🔇 Muted</span>
-                                    <button class="mv-switch-btn" id="mvSwitchCh2Btn" title="Change Channel">🔄</button>
-                                </div>
-                                <video id="mvVideo2" class="fit-contain" playsinline muted></video>
-                            </div>
-                            <div class="mv-floating-bar">
-                                <button class="mv-close-btn" id="mvCloseBtn">✕ Exit Multi-View</button>
-                            </div>
-                        </div>
-
-                        <!-- RECENT CHANNELS TRAY / QUICK FLIP (Phase 1) -->
-                        <div class="recent-channels-tray" id="recentChannelsTray">
-                            <div class="recent-tray-header">
-                                <div class="recent-tray-title"><span>🕒</span> Recent Channels</div>
-                                <button class="recent-tray-close" id="closeRecentTrayBtn" title="Close Tray">✕</button>
-                            </div>
-                            <div class="recent-tray-scroll" id="recentTrayScroll"></div>
-                        </div>
-
-                        <!-- Artplayer handles built-in HUD, auto-hide, settings, and gestures -->
-                        <div id="fsHud" style="display:none;" aria-hidden="true">
-                            <span id="fsChannelTitle">Live Stream</span>
-                            <span id="fsProgInfo">LIVE Broadcast</span>
-                        </div>
-
-                        <!-- IN-PLAYER FULLSCREEN CHANNEL DRAWER -->
-                        <div class="ott-fs-drawer" id="fsChannelDrawer">
-                            <div class="ott-fs-drawer-header">
-                                <div class="ott-fs-drawer-title"><span>📺</span> Channels (<span id="fsDrawerCount">0</span>)</div>
-                                <button class="ott-modal-close" id="closeFsDrawerBtn">✕</button>
-                            </div>
-                            <div class="ott-fs-drawer-search">
-                                <input type="text" id="fsDrawerSearchInput" placeholder="Quick filter channels..." autocomplete="off">
-                            </div>
-                            <div class="ott-fs-drawer-channels" id="fsDrawerList"></div>
-                        </div>
-                    </div>
-
-                    <!-- NOW PLAYING & EPG BANNER -->
-                    <div class="ott-now-playing-panel">
-                        <!-- UNIFIED NOW PLAYING & EPG CARD (No Duplicate Channel Names) -->
-                        <div class="ott-np-unified-card" id="epgBanner">
-                            <div class="ott-np-top-row">
-                                <div class="ott-np-logo-box" id="npLogoWrap">
-                                    <img id="npLogo" class="now-playing-logo" src="" alt="Logo" style="display: none;">
-                                </div>
-                                <div class="ott-np-info">
-                                    <div class="ott-np-title-row">
-                                        <div class="ott-np-title" id="npTitle">NASA TV HD</div>
-                                        <span class="ott-live-badge" id="npLiveBadge">LIVE</span>
-                                        <span class="ott-sleep-badge" id="npSleepBadge" style="display: none;">⏱ 30m</span>
-                                    </div>
-                                    <div class="ott-np-meta">
-                                        <span id="npCategory" class="ott-np-cat">Science & Space</span>
-                                        <span class="ott-meta-sep">•</span>
-                                        <span id="epgNowTitle" class="ott-np-epg-title">24x7 Live Feed</span>
-                                        <span id="epgNowTime" class="ott-np-epg-time">Live</span>
-                                    </div>
-                                </div>
-                                <button id="npFavBtn" class="ott-card-fav-btn btn-fav" title="Toggle Favorite">♡</button>
-                            </div>
-
-                            <!-- Integrated EPG Progress Timeline -->
-                            <div class="epg-progress-bar" id="epgProgressBarWrap">
-                                <div class="epg-progress-fill" id="epgProgressFill" style="width: 100%;"></div>
-                            </div>
-                            <div class="epg-next-row" id="epgNextRow">
-                                <span id="epgNextTitle">⏭ Schedule: 24x7 Live Stream</span>
-                                <button id="openEpgBtn" class="btn-epg-modal" style="display:none;">Full Schedule</button>
-                            </div>
-                        </div>
-                    </div>
-
                 </div>
             </div>
 
@@ -9182,6 +9287,7 @@
         // Play Stream in Artplayer
         function playChannel(channel) {
             if (!channel) return;
+            if (typeof showDockedPlayer === 'function') showDockedPlayer();
             if (typeof zapDebounceTimer !== 'undefined' && zapDebounceTimer) {
                 clearTimeout(zapDebounceTimer);
                 zapDebounceTimer = null;
@@ -9548,7 +9654,8 @@
                 window.AndroidBridge.vlcSetBounds(0, 0, 1, 1, true);
                 return;
             }
-            if (typeof activeTab !== 'undefined' && activeTab !== 'paneLive') {
+            const dockHost = document.getElementById('playerStageHost');
+            if (dockHost && dockHost.classList.contains('is-dock-dismissed')) {
                 window.AndroidBridge.vlcSetBounds(0, 0, 0, 0, false);
                 return;
             }
@@ -10359,11 +10466,55 @@
             }
         };
 
+        function getActiveMediaTab() {
+            if (typeof activeStreamSession !== 'undefined' && activeStreamSession) {
+                const pType = (activeStreamSession.params && (activeStreamSession.params.type || (activeStreamSession.params.item && activeStreamSession.params.item.type)))
+                    || (activeStreamSession.item && activeStreamSession.item.type)
+                    || '';
+                if (pType === 'series') return 'paneSeries';
+                if (pType === 'movie') return 'paneMovies';
+            }
+            return 'paneLive';
+        }
+        window.getActiveMediaTab = getActiveMediaTab;
+
+        function showDockedPlayer() {
+            const dockHost = document.getElementById('playerStageHost');
+            if (dockHost) dockHost.classList.remove('is-dock-dismissed');
+            const sBar = document.getElementById('streamServerBar');
+            if (sBar && typeof activeStreamSession !== 'undefined' && activeStreamSession && activeStreamSession.type !== 'trailer') {
+                sBar.style.display = 'flex';
+            }
+            if (typeof syncVlcViewportBounds === 'function') {
+                syncVlcViewportBounds();
+                setTimeout(syncVlcViewportBounds, 100);
+            }
+        }
+        window.showDockedPlayer = showDockedPlayer;
+
+        function dismissDockedPlayer() {
+            const dockHost = document.getElementById('playerStageHost');
+            if (dockHost) dockHost.classList.add('is-dock-dismissed');
+            const sBar = document.getElementById('streamServerBar');
+            if (sBar) sBar.style.display = 'none';
+            try {
+                if (window.__vlcNativeState && window.__vlcNativeState.active && window.AndroidBridge && window.AndroidBridge.vlcPause) {
+                    window.AndroidBridge.vlcPause(true);
+                } else if (video && !video.paused) {
+                    video.pause();
+                }
+            } catch (e) {}
+            if (typeof syncVlcViewportBounds === 'function') syncVlcViewportBounds();
+        }
+        window.dismissDockedPlayer = dismissDockedPlayer;
+
         // PICTURE-IN-PICTURE (PiP)
         function triggerPiP() {
             if (isFullscreen) {
                 exitFullscreenUI(false);
             }
+            window.__pipSourceTab = getActiveMediaTab();
+            showDockedPlayer();
             // Immediately apply PiP UI mode so Android captures pure video bounds
             document.body.classList.add('is-pip');
             if (typeof syncVlcViewportBounds === 'function') syncVlcViewportBounds();
@@ -10398,7 +10549,17 @@
         }
 
         window.onPiPChanged = function(isInPiP) {
-            document.body.classList.toggle('is-pip', isInPiP);
+            if (isInPiP) {
+                window.__pipSourceTab = getActiveMediaTab();
+            }
+            document.body.classList.toggle('is-pip', Boolean(isInPiP));
+            if (!isInPiP) {
+                showDockedPlayer();
+                const targetTab = getActiveMediaTab() || window.__pipSourceTab || 'paneLive';
+                if (typeof switchTab === 'function' && typeof activeTab !== 'undefined' && activeTab !== targetTab) {
+                    switchTab(targetTab);
+                }
+            }
             if (typeof syncVlcViewportBounds === 'function') {
                 syncVlcViewportBounds();
                 if (!isInPiP) {
@@ -12000,6 +12161,8 @@
             if (npAudioBtn) npAudioBtn.addEventListener('click', () => openAudioModal());
             if (closeAudioModalBtn) closeAudioModalBtn.addEventListener('click', () => audioTrackModal && audioTrackModal.classList.remove('active'));
             if (audioTrackModal) audioTrackModal.addEventListener('click', (e) => { if (e.target === audioTrackModal) audioTrackModal.classList.remove('active'); });
+            const dismissDockBtn = document.getElementById('btnDismissDockedPlayer');
+            if (dismissDockBtn) dismissDockBtn.addEventListener('click', (e) => { e.stopPropagation(); dismissDockedPlayer(); });
             const btnLoadLocalSub = document.getElementById('btnLoadLocalSub');
             const localSubInput = document.getElementById('localSubtitleFileInput');
             const btnRefreshOnlineSubs = document.getElementById('btnRefreshOnlineSubs');
@@ -12384,6 +12547,11 @@
                         resetMovieFiltersView();
                         return true;
                     }
+                    if (activeStreamSession !== null) {
+                        console.log('[AndroidBack] Stopping active VOD playback inside Movies tab');
+                        stopActiveMediaStream(false);
+                        return true;
+                    }
                     console.log('[AndroidBack] At Movies root, navigating back to paneLive');
                     switchTab('paneLive');
                     return true;
@@ -12399,6 +12567,11 @@
                     if (hasSearch || hasFilterOpen) {
                         console.log('[AndroidBack] Resetting Series filter view to default discovery rails');
                         resetSeriesFiltersView();
+                        return true;
+                    }
+                    if (activeStreamSession !== null) {
+                        console.log('[AndroidBack] Stopping active VOD playback inside Series tab');
+                        stopActiveMediaStream(false);
                         return true;
                     }
                     console.log('[AndroidBack] At Series root, navigating back to paneLive');
@@ -12467,7 +12640,7 @@
             }
         };
 
-        function stopActiveMediaStream() {
+        function stopActiveMediaStream(restoreChannel = true) {
             if (typeof teardownActiveStreamSync === 'function') teardownActiveStreamSync();
             if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
             if (typeof destroyCurrentTorrentPlayer === 'function') {
@@ -12497,10 +12670,17 @@
             if (statsHud) {
                 statsHud.style.display = 'none';
             }
-            if (currentChannel) {
-                playChannel(currentChannel);
-            } else if (allChannels && allChannels.length > 0) {
-                playChannel(allChannels[0]);
+            if (restoreChannel && activeTab === 'paneLive') {
+                if (currentChannel) {
+                    playChannel(currentChannel);
+                } else if (allChannels && allChannels.length > 0) {
+                    playChannel(allChannels[0]);
+                }
+            } else {
+                if (typeof stopNativeVlcPlayback === 'function') stopNativeVlcPlayback();
+                if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
+                if (video && !video.paused) { try { video.pause(); } catch (e) {} }
+                if (typeof dismissDockedPlayer === 'function') dismissDockedPlayer();
             }
             showToast('Stopped stream playback');
         }
@@ -12561,6 +12741,13 @@
 
         function switchTab(targetId) {
             activeTab = targetId;
+            if (document.body) {
+                document.body.classList.toggle('tab-is-live', targetId === 'paneLive');
+                document.body.dataset.activeTab = targetId;
+            }
+            if (targetId === 'paneLive' && typeof showDockedPlayer === 'function') {
+                showDockedPlayer();
+            }
             if (targetId !== 'paneLive' && typeof setHudZeroOverdraw === 'function') {
                 setHudZeroOverdraw(false);
             }
@@ -12605,6 +12792,7 @@
             if (typeof syncVlcViewportBounds === 'function') {
                 syncVlcViewportBounds();
                 setTimeout(syncVlcViewportBounds, 100);
+                setTimeout(syncVlcViewportBounds, 280);
             }
         }
 
@@ -13859,10 +14047,14 @@
                 npLogo.src = item.poster;
             }
 
-            if (typeof activeTab !== 'undefined' && activeTab !== 'paneLive' && typeof switchTab === 'function') {
-                switchTab('paneLive');
+            if (typeof showDockedPlayer === 'function') showDockedPlayer();
+            const targetTab = (item && item.type === 'series') ? 'paneSeries' : 'paneMovies';
+            if (typeof activeTab !== 'undefined' && activeTab !== targetTab && typeof switchTab === 'function') {
+                switchTab(targetTab);
+            } else if (typeof syncVlcViewportBounds === 'function') {
+                syncVlcViewportBounds();
+                setTimeout(syncVlcViewportBounds, 120);
             }
-            window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
         // -------------------------------------------------------------
@@ -14762,6 +14954,11 @@
 
             if (npTitle) npTitle.textContent = title;
             if (npCategory) npCategory.textContent = `${serverName || 'Stremio'} • On-Demand`;
+            const npLiveBadgeEl = document.getElementById('npLiveBadge');
+            if (npLiveBadgeEl) {
+                const isSeriesVod = Boolean(activeStreamSession && activeStreamSession.params && activeStreamSession.params.type === 'series');
+                npLiveBadgeEl.textContent = isSeriesVod ? 'SERIES' : 'VOD';
+            }
             if (fsChannelTitle) fsChannelTitle.textContent = title;
             if (fsProgInfo) fsProgInfo.textContent = `Streaming via ${serverName || 'Stremio Addon'}`;
 
@@ -14770,13 +14967,14 @@
                 npLogo.src = poster;
             }
 
-            if (typeof activeTab !== 'undefined' && activeTab !== 'paneLive' && typeof switchTab === 'function') {
-                switchTab('paneLive');
+            if (typeof showDockedPlayer === 'function') showDockedPlayer();
+            const targetTab = (typeof getActiveMediaTab === 'function') ? getActiveMediaTab() : 'paneLive';
+            if (typeof activeTab !== 'undefined' && activeTab !== targetTab && typeof switchTab === 'function') {
+                switchTab(targetTab);
             } else if (typeof syncVlcViewportBounds === 'function') {
                 syncVlcViewportBounds();
                 setTimeout(syncVlcViewportBounds, 120);
             }
-            window.scrollTo({ top: 0, behavior: 'smooth' });
         }
         window.playStreamInApp = playStreamInApp;
 

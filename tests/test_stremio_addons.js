@@ -893,3 +893,98 @@ test('19. Subtitle engine supports OpenSubtitles v3 public fallback, English-fir
 
     delete global.fetch;
 });
+
+test('20. Persistent player dock stays visible on Movies/Series tabs and returning from PiP opens respective tab', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+
+    // Player stage lives outside #paneLive inside #tabContent and LibVLC bounds aren't gated to paneLive
+    assert.ok(html.includes('<div class="player-stage-host" id="playerStageHost">'), 'Persistent playerStageHost present');
+    const stageIdx = html.indexOf('id="playerStageHost"');
+    const liveIdx = html.indexOf('id="paneLive"');
+    assert.ok(stageIdx > 0 && liveIdx > stageIdx, 'playerStageHost sits outside #paneLive in #tabContent');
+
+    const boundsFnMatch = html.match(/function syncVlcViewportBounds\(\) \{[\s\S]*?window\.syncVlcViewportBounds = syncVlcViewportBounds;/);
+    assert.ok(boundsFnMatch, 'syncVlcViewportBounds must exist');
+    assert.ok(!boundsFnMatch[0].includes("activeTab !== 'paneLive'"), 'syncVlcViewportBounds must not hide VLC on Movies/Series tabs');
+    assert.ok(boundsFnMatch[0].includes('is-dock-dismissed'), 'syncVlcViewportBounds respects explicit dock dismiss');
+
+    // Verify getActiveMediaTab + triggerPiP + onPiPChanged route to paneMovies / paneSeries / paneLive respectively
+    const pipFnMatch = html.match(/function getActiveMediaTab\(\) \{[\s\S]*?\n\s{8}\};\n\n\s{8}\/\/ PLAY \/ PAUSE/);
+    assert.ok(pipFnMatch, 'getActiveMediaTab + triggerPiP + onPiPChanged block must exist');
+
+    let switchedTo = null;
+    let currentTab = 'paneLive';
+    const dockClasses = new Set(['is-dock-dismissed']);
+    const bodyClasses = new Set(['is-pip']);
+    const fakeContainer = {
+        classList: { contains: () => false },
+        getBoundingClientRect: () => ({ left: 0, top: 48, width: 360, height: 202, bottom: 250 })
+    };
+    const vlcBoundsCalls = [];
+    const sandbox = {
+        window: {
+            innerWidth: 360,
+            innerHeight: 800,
+            __vlcNativeState: { active: true },
+            AndroidBridge: { vlcSetBounds: (x, y, w, h, v) => vlcBoundsCalls.push({ x, y, w, h, v }) }
+        },
+        document: {
+            body: {
+                classList: {
+                    add: (c) => bodyClasses.add(c),
+                    remove: (c) => bodyClasses.delete(c),
+                    contains: (c) => bodyClasses.has(c),
+                    toggle: (c, force) => (force ? bodyClasses.add(c) : bodyClasses.delete(c))
+                }
+            },
+            getElementById: (id) => {
+                if (id === 'playerStageHost') return { classList: { add: (c) => dockClasses.add(c), remove: (c) => dockClasses.delete(c), contains: (c) => dockClasses.has(c) } };
+                if (id === 'streamServerBar') return { style: {} };
+                return null;
+            }
+        },
+        playerContainer: fakeContainer,
+        isFullscreen: false,
+        video: null,
+        get activeTab() { return currentTab; },
+        activeStreamSession: { params: { type: 'series', item: { type: 'series' } } },
+        switchTab: (t) => { switchedTo = t; currentTab = t; },
+        syncVlcViewportBounds: () => {},
+        setTimeout: () => {}
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(
+        pipFnMatch[0].replace(/\n\s{8}\/\/ PLAY \/ PAUSE$/, '')
+        + '\n' + boundsFnMatch[0],
+        sandbox
+    );
+
+    // 1. Returning from Series VOD PiP opens paneSeries and un-dismisses dock
+    assert.strictEqual(sandbox.getActiveMediaTab(), 'paneSeries');
+    sandbox.window.onPiPChanged(false);
+    assert.strictEqual(switchedTo, 'paneSeries');
+    assert.ok(!dockClasses.has('is-dock-dismissed'), 'Returning from PiP ensures player dock is visible');
+    assert.ok(!bodyClasses.has('is-pip'), 'is-pip removed on PiP exit');
+
+    // 2. Returning from Movie VOD PiP opens paneMovies
+    sandbox.activeStreamSession = { params: { type: 'movie', item: { type: 'movie' } } };
+    assert.strictEqual(sandbox.getActiveMediaTab(), 'paneMovies');
+    sandbox.window.onPiPChanged(false);
+    assert.strictEqual(switchedTo, 'paneMovies');
+
+    // 3. Returning from Live TV PiP opens paneLive
+    sandbox.activeStreamSession = null;
+    assert.strictEqual(sandbox.getActiveMediaTab(), 'paneLive');
+    sandbox.window.onPiPChanged(false);
+    assert.strictEqual(switchedTo, 'paneLive');
+
+    // 4. Switching to paneMovies while Live TV or VOD plays keeps VLC viewport visible (visible=true)
+    currentTab = 'paneMovies';
+    vlcBoundsCalls.length = 0;
+    sandbox.window.syncVlcViewportBounds();
+    assert.strictEqual(vlcBoundsCalls.length, 1);
+    assert.strictEqual(vlcBoundsCalls[0].v, true, 'VLC video remains visible on Movies tab');
+});
