@@ -1009,3 +1009,19 @@ test('21. Fullscreen hides non-Live active panes above player, Artplayer subtitl
     assert.ok(javaSrc.includes('mStoppedWhileInPip'));
     assert.ok(javaSrc.includes('finishAndRemoveTask()'));
 });
+
+test('22. Consolidated single Audio & Subtitles menu without bottom music button & non-overlapping modal layout', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+
+    // Bottom control bar must not duplicate Settings Audio/Subtitle modal with a music note icon
+    assert.ok(!html.includes("name: 'audio-btn'"), 'Removed redundant bottom bar music icon');
+    assert.ok(!html.includes("name: 'audio-sel'"), 'Removed duplicate inline audio-sel submenu');
+    assert.ok(!html.includes("name: 'sub-sel'"), 'Removed duplicate inline sub-sel submenu');
+    assert.ok(html.includes("name: 'audio-sub-sel'"), 'Single consolidated Audio & Subtitles menu entry present');
+
+    // #audioTrackModal body uses block scrolling and track buttons never flex-shrink over headers
+    assert.ok(/#audioTrackModal \.modal-body\s*\{[\s\S]*?display:\s*block\s*!important/.test(html));
+    assert.ok(/\.track-opt-btn\s*\{[\s\S]*?flex-shrink:\s*0/.test(html));
+});

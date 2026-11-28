@@ -5720,17 +5720,44 @@
         }
 
         /* 3. Multi-Audio & Subtitle Modal */
+        #audioTrackModal {
+            align-items: center;
+            justify-content: center;
+            padding: 14px;
+        }
+        #audioTrackModal .modal-content {
+            max-width: 440px;
+            max-height: 86vh;
+            border-radius: var(--radius-lg);
+            overflow: hidden;
+        }
+        #audioTrackModal .modal-header {
+            flex-shrink: 0;
+        }
+        #audioTrackModal .modal-body {
+            display: block !important;
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+            padding: 14px;
+        }
         .track-options-list {
             display: flex;
             flex-direction: column;
             gap: 6px;
-            max-height: 180px;
+            max-height: 170px;
+            min-height: 40px;
             overflow-y: auto;
+            flex-shrink: 0;
+            margin-bottom: 6px;
         }
         .track-opt-btn {
             display: flex;
             align-items: center;
             justify-content: space-between;
+            flex-shrink: 0;
+            min-height: 36px;
             padding: 9px 12px;
             background: rgba(255, 255, 255, 0.04);
             border: 1px solid rgba(255, 255, 255, 0.08);
@@ -6779,19 +6806,19 @@
 
     <!-- 11. MULTI-AUDIO & SUBTITLES MODAL (Phase 1) -->
     <div class="modal-overlay" id="audioTrackModal">
-        <div class="modal-content" style="max-width: 420px;">
+        <div class="modal-content" style="max-width: 440px;">
             <div class="modal-header">
                 <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
                     <span>🔊</span> Audio & Subtitle Tracks
                 </div>
                 <button class="modal-close-btn" id="closeAudioModalBtn">✕</button>
             </div>
-            <div class="modal-body" style="padding: 14px; display: flex; flex-direction: column; gap: 12px;">
-                <div style="font-weight: 700; font-size: 12px; color: #38bdf8; text-transform: uppercase;">Audio Streams</div>
+            <div class="modal-body" style="padding: 14px;">
+                <div style="font-weight: 700; font-size: 12px; color: #38bdf8; text-transform: uppercase; margin: 0 0 8px 0;">Audio Streams</div>
                 <div class="track-options-list" id="audioTrackList">
                     <div style="font-size: 12px; color: #94a3b8;">Scanning audio streams...</div>
                 </div>
-                <div style="font-weight: 700; font-size: 12px; color: #38bdf8; text-transform: uppercase; margin-top: 6px;">Subtitles / Closed Captions</div>
+                <div style="font-weight: 700; font-size: 12px; color: #38bdf8; text-transform: uppercase; margin: 14px 0 8px 0;">Subtitles / Closed Captions</div>
                 <div class="track-options-list" id="subtitleTrackList">
                     <div style="font-size: 12px; color: #94a3b8;">Scanning subtitles...</div>
                 </div>
@@ -9712,32 +9739,27 @@
             if (!art || !art.setting) return;
             const isVlc = Boolean(window.__vlcNativeState && window.__vlcNativeState.active);
             const tracks = isVlc ? (window.__vlcNativeState.tracks || {}) : null;
-            if (isVlc && tracks && Array.isArray(tracks.audio) && tracks.audio.length > 0) {
-                const selector = tracks.audio.map((t, i) => ({
-                    default: t.id === tracks.currentAudio,
-                    html: t.name || `Audio ${i + 1}`,
-                    trackId: t.id
-                }));
-                const cur = selector.find(s => s.default) || selector[0];
-                try {
-                    art.setting.update({
-                        name: 'audio-sel',
-                        html: `🎵 Audio Track (${selector.length})`,
-                        tooltip: cur ? cur.html : 'Auto',
-                        selector,
-                        onSelect(item) {
-                            if (window.AndroidBridge && window.AndroidBridge.vlcSetAudioTrack && typeof item.trackId === 'number') {
-                                window.AndroidBridge.vlcSetAudioTrack(item.trackId);
-                                tracks.currentAudio = item.trackId;
-                            }
-                            return item.html;
-                        }
-                    });
-                } catch (e) {}
-            }
-            if (typeof refreshArtplayerSubtitleSelector === 'function') {
-                refreshArtplayerSubtitleSelector();
-            }
+            const audioCount = (isVlc && tracks && Array.isArray(tracks.audio))
+                ? tracks.audio.length
+                : (hls && Array.isArray(hls.audioTracks) ? hls.audioTracks.length : 0);
+            const spuCount = (isVlc && tracks && Array.isArray(tracks.spu))
+                ? tracks.spu.length
+                : (hls && Array.isArray(hls.subtitleTracks) ? hls.subtitleTracks.length : 0);
+            const addonSubsCount = Array.isArray(window.__lastAddonSubtitles) ? window.__lastAddonSubtitles.length : 0;
+            const totalSubs = spuCount + addonSubsCount;
+            const summaryParts = [];
+            if (audioCount > 0) summaryParts.push(`${audioCount} Audio`);
+            if (window.__subtitleFetchStatus === 'loading' && totalSubs === 0) summaryParts.push('Searching subs...');
+            else if (totalSubs > 0) summaryParts.push(`${totalSubs} Subs`);
+            const tooltipText = summaryParts.length > 0 ? summaryParts.join(' • ') : 'Auto';
+            try {
+                art.setting.update({
+                    name: 'audio-sub-sel',
+                    html: '🔊 Audio & Subtitles',
+                    tooltip: tooltipText,
+                    onClick: () => { art.setting.show = false; openAudioModal(); return ''; }
+                });
+            } catch (e) {}
         }
 
         window.onNativeVlcEvent = function (type, timeMs, lengthMs, paused) {
@@ -9947,14 +9969,6 @@
                                 html: `<span id="artChannelBadge" style="font-size:12px;font-weight:700;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:6px;color:#fff;">${escapeHtml(title)}</span>`
                             },
                             {
-                                name: 'audio-btn',
-                                position: 'right',
-                                index: 5,
-                                tooltip: 'Audio & Subtitles',
-                                html: '<span style="font-size:14px;">🎵</span>',
-                                click: () => openAudioModal()
-                            },
-                            {
                                 name: 'pip-btn',
                                 position: 'right',
                                 index: 10,
@@ -9973,16 +9987,10 @@
                         ],
                         settings: [
                             {
-                                name: 'audio-sel',
-                                html: '🎵 Audio Track',
+                                name: 'audio-sub-sel',
+                                html: '🔊 Audio & Subtitles',
                                 tooltip: 'Auto',
-                                selector: [{ default: true, html: 'Auto (Default)', trackId: -1 }],
-                                onSelect(item) {
-                                    if (window.__vlcNativeState && window.__vlcNativeState.active && window.AndroidBridge && window.AndroidBridge.vlcSetAudioTrack && typeof item.trackId === 'number') {
-                                        window.AndroidBridge.vlcSetAudioTrack(item.trackId);
-                                    }
-                                    return item.html;
-                                }
+                                onClick: () => { art.setting.show = false; openAudioModal(); return ''; }
                             },
                             ...((!useNativeVlc && !isLive) || Boolean(isLive) ? [{
                                 name: 'quality-sel',
@@ -10008,17 +10016,6 @@
                                     return item.html;
                                 }
                             },
-                            {
-                                name: 'sub-sel',
-                                html: '💬 Subtitles',
-                                tooltip: 'Off',
-                                selector: [{ default: true, html: 'Off', url: '', vlcId: -1 }],
-                                async onSelect(item) {
-                                    await applySubtitleSelection(item);
-                                    return item.html;
-                                }
-                            },
-                            { html: '🔊 Audio & Subtitles', onClick: () => { art.setting.show = false; openAudioModal(); return ''; } },
                             { html: '⏱ Sleep Timer', onClick: () => { art.setting.show = false; openSleepModal(); return ''; } },
                             { html: '📺 Open in VLC', onClick: () => {
                                 art.setting.show = false;
@@ -14830,57 +14827,9 @@
         window.applySubtitleSelection = applySubtitleSelection;
 
         function refreshArtplayerSubtitleSelector() {
-            if (!art || !art.setting) return;
-            const addonSubs = Array.isArray(window.__lastAddonSubtitles) ? window.__lastAddonSubtitles : [];
-            const isVlc = Boolean(window.__vlcNativeState && window.__vlcNativeState.active);
-            const spu = isVlc && window.__vlcNativeState.tracks && Array.isArray(window.__vlcNativeState.tracks.spu)
-                ? window.__vlcNativeState.tracks.spu : [];
-            const currentSpu = isVlc && window.__vlcNativeState.tracks ? window.__vlcNativeState.tracks.currentSpu : -1;
-            const activeSub = window.__activeSubtitleState || null;
-            const activeAddonUrl = activeSub && activeSub.mode !== 'off' ? (activeSub.url || '') : '';
-            const hasEmbeddedSelected = isVlc && currentSpu !== -1 && !activeAddonUrl;
-
-            const selector = [{ default: !hasEmbeddedSelected && !activeAddonUrl, html: 'Off', url: '', vlcId: -1 }];
-            for (const s of spu) {
-                selector.push({
-                    default: isVlc && s.id === currentSpu && !activeAddonUrl,
-                    html: `${s.name || 'Subtitle ' + s.id}`,
-                    vlcId: s.id,
-                    url: ''
-                });
+            if (typeof updateArtplayerAudioSetting === 'function') {
+                updateArtplayerAudioSetting();
             }
-            for (const sub of addonSubs.slice(0, 40)) {
-                selector.push({
-                    default: Boolean(activeAddonUrl && sub.url && activeAddonUrl === sub.url),
-                    html: sub.label || sub.lang || 'Subtitle',
-                    label: sub.label || sub.lang,
-                    url: sub.url,
-                    rawContent: sub.rawContent,
-                    fileName: sub.fileName
-                });
-            }
-            const total = spu.length + addonSubs.length;
-            const activeItem = selector.find(x => x.default) || selector[0];
-            let tooltipText = 'None';
-            if (activeItem && (activeItem.url || (typeof activeItem.vlcId === 'number' && activeItem.vlcId >= 0))) {
-                tooltipText = activeItem.html;
-            } else if (window.__subtitleFetchStatus === 'loading' && total === 0) {
-                tooltipText = 'Searching...';
-            } else if (total > 0) {
-                tooltipText = `${total} available`;
-            }
-            try {
-                art.setting.update({
-                    name: 'sub-sel',
-                    html: `💬 Subtitles${total > 0 ? ` (${total})` : ''}`,
-                    tooltip: tooltipText,
-                    selector,
-                    async onSelect(item) {
-                        await applySubtitleSelection(item);
-                        return item.html;
-                    }
-                });
-            } catch (e) {}
         }
 
         async function loadArtplayerSubtitles(options = {}) {
