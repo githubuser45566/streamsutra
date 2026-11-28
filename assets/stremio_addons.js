@@ -14,6 +14,8 @@
     const TORRSERVE_KEY = 'streamsutra_torrserve_url';
     const CINEMETA_MANIFEST_URL = 'https://v3-cinemeta.strem.io/manifest.json';
     const OPEN_CINEMA_MANIFEST_URL = 'builtin://open-cinema/manifest.json';
+    const OPENSUBTITLES_V3_BASE_URL = 'https://opensubtitles-v3.strem.io';
+    const OPENSUBTITLES_V3_MANIFEST_URL = `${OPENSUBTITLES_V3_BASE_URL}/manifest.json`;
 
     const DEFAULT_TRACKERS = [
         'udp://tracker.opentrackr.org:1337/announce',
@@ -686,9 +688,104 @@
         return null;
     }
 
+    const SUB_LANG_MAP = {
+        eng: 'English', en: 'English',
+        hin: 'Hindi', hi: 'Hindi',
+        tam: 'Tamil', ta: 'Tamil',
+        tel: 'Telugu', te: 'Telugu',
+        mal: 'Malayalam', ml: 'Malayalam',
+        ben: 'Bengali', bn: 'Bengali',
+        mar: 'Marathi', mr: 'Marathi',
+        kan: 'Kannada', kn: 'Kannada',
+        pan: 'Punjabi', pa: 'Punjabi',
+        spa: 'Spanish', es: 'Spanish',
+        fre: 'French', fra: 'French', fr: 'French',
+        ger: 'German', deu: 'German', de: 'German',
+        ita: 'Italian', it: 'Italian',
+        por: 'Portuguese', pt: 'Portuguese',
+        pob: 'Portuguese (BR)', pb: 'Portuguese (BR)',
+        ara: 'Arabic', ar: 'Arabic',
+        rus: 'Russian', ru: 'Russian',
+        jpn: 'Japanese', ja: 'Japanese',
+        kor: 'Korean', ko: 'Korean',
+        chi: 'Chinese', zho: 'Chinese', zh: 'Chinese',
+        tur: 'Turkish', tr: 'Turkish',
+        nld: 'Dutch', dut: 'Dutch', nl: 'Dutch',
+        pol: 'Polish', pl: 'Polish',
+        ron: 'Romanian', rum: 'Romanian', ro: 'Romanian',
+        ind: 'Indonesian', id: 'Indonesian',
+        vie: 'Vietnamese', vi: 'Vietnamese',
+        tha: 'Thai', th: 'Thai',
+        ukr: 'Ukrainian', uk: 'Ukrainian',
+        heb: 'Hebrew', he: 'Hebrew',
+        ces: 'Czech', cze: 'Czech', cs: 'Czech',
+        srp: 'Serbian', sr: 'Serbian',
+        hrv: 'Croatian', hr: 'Croatian',
+        hun: 'Hungarian', hu: 'Hungarian',
+        swe: 'Swedish', sv: 'Swedish',
+        nor: 'Norwegian', no: 'Norwegian',
+        dan: 'Danish', da: 'Danish',
+        fin: 'Finnish', fi: 'Finnish',
+        gre: 'Greek', ell: 'Greek', el: 'Greek',
+        und: 'Unknown'
+    };
+
+    function formatSubtitleLanguage(langCode) {
+        const key = String(langCode || 'und').trim().toLowerCase();
+        return SUB_LANG_MAP[key] || (langCode ? String(langCode).toUpperCase() : 'SUB');
+    }
+
+    function subtitleLangRank(langCode) {
+        const key = String(langCode || '').trim().toLowerCase();
+        if (key === 'eng' || key === 'en') return 0;
+        if (key === 'hin' || key === 'hi') return 1;
+        if (key === 'tam' || key === 'ta' || key === 'tel' || key === 'te'
+            || key === 'mal' || key === 'ml' || key === 'ben' || key === 'bn'
+            || key === 'mar' || key === 'mr' || key === 'kan' || key === 'kn' || key === 'pan' || key === 'pa') return 2;
+        if (key === 'spa' || key === 'es' || key === 'fre' || key === 'fra' || key === 'fr'
+            || key === 'ger' || key === 'deu' || key === 'de' || key === 'ita' || key === 'it'
+            || key === 'por' || key === 'pt' || key === 'pob' || key === 'ara' || key === 'ar'
+            || key === 'rus' || key === 'ru' || key === 'jpn' || key === 'ja'
+            || key === 'kor' || key === 'ko' || key === 'chi' || key === 'zho' || key === 'zh') return 3;
+        return 4;
+    }
+
+    function buildSubtitleTrackObj(sub, addonName, idx) {
+        const langCode = String(sub.lang || 'und').trim();
+        const langName = formatSubtitleLanguage(langCode);
+        const fileHint = String(sub.subtitleFileName || sub.movieReleaseName || sub.title || sub.name || '')
+            .replace(/\.(srt|vtt|ass|ssa|sub)$/i, '')
+            .trim();
+        const shortHint = fileHint.length > 42 ? `${fileHint.slice(0, 39)}...` : fileHint;
+        const label = shortHint
+            ? `${langName} • ${shortHint}`
+            : `${langName} (${addonName})`;
+        return {
+            id: sub.id || `${addonName}_${idx}`,
+            lang: langCode,
+            langName,
+            fileName: fileHint,
+            label,
+            url: sub.url,
+            addonName,
+            isInline: Boolean(sub.isInline)
+        };
+    }
+
+    function sortSubtitleTracks(tracks) {
+        return (Array.isArray(tracks) ? tracks.slice() : []).sort((a, b) => {
+            const inlineDiff = (a.isInline ? 0 : 1) - (b.isInline ? 0 : 1);
+            if (inlineDiff !== 0) return inlineDiff;
+            const rankDiff = subtitleLangRank(a.lang) - subtitleLangRank(b.lang);
+            if (rankDiff !== 0) return rankDiff;
+            return String(a.langName || a.lang || '').localeCompare(String(b.langName || b.lang || ''));
+        });
+    }
+
     const StremioAddons = {
         CINEMETA_MANIFEST_URL,
         OPEN_CINEMA_MANIFEST_URL,
+        OPENSUBTITLES_V3_MANIFEST_URL,
         OPEN_SOURCE_CREDITS,
 
         normalizeManifestUrl,
@@ -698,6 +795,8 @@
         decodeSubtitleBytes,
         convertSrtToVtt,
         srtToVttText,
+        formatSubtitleLanguage,
+        sortSubtitleTracks,
         buildCatalogPath,
 
         getAddons() {
@@ -1019,35 +1118,56 @@
             return { targetId, candidates, directStreams, torrentStreams, externalStreams, errors };
         },
 
-        async fetchSubtitles({ type = 'movie', stremioId, imdbId, tmdbId, season = 1, episode = 1 }) {
+        async fetchSubtitles({ type = 'movie', stremioId, imdbId, tmdbId, season = 1, episode = 1, allowPublicFallback = true }) {
             const candidates = await this.resolveStreamTargetCandidates({ type, stremioId, imdbId, tmdbId, season, episode });
             if (candidates.length === 0) return [];
             const tracks = [];
             const seenUrls = new Set();
 
-            await Promise.allSettled(this.getAddons().map(async addon => {
+            const pushAddonSubtitles = (subs, addonId, addonName) => {
+                if (!Array.isArray(subs)) return 0;
+                let added = 0;
+                subs.forEach((sub, idx) => {
+                    if (!sub || !sub.url || seenUrls.has(sub.url)) return;
+                    seenUrls.add(sub.url);
+                    tracks.push(buildSubtitleTrackObj({
+                        ...sub,
+                        id: sub.id || `${addonId}_${idx}`
+                    }, addonName, idx));
+                    added++;
+                });
+                return added;
+            };
+
+            const addons = this.getAddons();
+            await Promise.allSettled(addons.map(async addon => {
                 const matchedCands = candidates.filter(cid => addonSupports(addon, 'subtitles', type, cid));
                 for (const cid of matchedCands) {
                     try {
                         const url = `${addon.baseUrl}/subtitles/${encodeURIComponent(type)}/${encodeURIComponent(cid)}.json`;
                         const data = await fetchJson(url);
                         const subs = data && Array.isArray(data.subtitles) ? data.subtitles : [];
-                        subs.forEach((sub, idx) => {
-                            if (!sub || !sub.url || seenUrls.has(sub.url)) return;
-                            seenUrls.add(sub.url);
-                            tracks.push({
-                                id: sub.id || `${addon.id}_${idx}`,
-                                lang: sub.lang || 'und',
-                                label: `${(sub.lang || 'SUB').toUpperCase()} (${addon.name})`,
-                                url: sub.url,
-                                addonName: addon.name
-                            });
-                        });
-                        if (subs.length > 0) break;
+                        const added = pushAddonSubtitles(subs, addon.id, addon.name);
+                        if (added > 0) break;
                     } catch (e) {}
                 }
             }));
-            return tracks;
+
+            // Built-in public OpenSubtitles v3 fallback when no installed subtitle addon returned tracks
+            if (tracks.length === 0 && allowPublicFallback !== false) {
+                const imdbCands = candidates.filter(cid => /^tt\d+/i.test(cid));
+                for (const cid of imdbCands) {
+                    try {
+                        const url = `${OPENSUBTITLES_V3_BASE_URL}/subtitles/${encodeURIComponent(type)}/${encodeURIComponent(cid)}.json`;
+                        const data = await fetchJson(url);
+                        const subs = data && Array.isArray(data.subtitles) ? data.subtitles : [];
+                        const added = pushAddonSubtitles(subs, 'org.stremio.opensubtitlesv3', 'OpenSubtitles v3');
+                        if (added > 0) break;
+                    } catch (e) {}
+                }
+            }
+
+            return sortSubtitleTracks(tracks);
         },
 
         async resolvePlayableSubtitleUrl(url) {

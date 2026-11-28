@@ -800,3 +800,96 @@ test('18. Tab switching hides #paneLive full-screen, modals stay above top bar &
     assert.ok(html.includes("document.body.classList.remove('is-player-fullscreen')"));
     assert.ok(html.includes('...(Boolean(isLive) ? ['));
 });
+
+test('19. Subtitle engine supports OpenSubtitles v3 public fallback, English-first sorting, Audio/Subtitle modal integration & native LibVLC file caching', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const javaSrc = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const StremioAddons = require('../assets/stremio_addons.js');
+
+    // Reset storage cleanly with only default addons (none provide 'subtitles' resource)
+    global.localStorage = {
+        _s: new Map(),
+        getItem(k) { return this._s.has(k) ? this._s.get(k) : null; },
+        setItem(k, v) { this._s.set(k, String(v)); },
+        removeItem(k) { this._s.delete(k); }
+    };
+    StremioAddons.resetToLegalDefaults();
+
+    // Mock public OpenSubtitles v3 endpoint returning unordered languages (pob, eng, ron)
+    let fetchedUrls = [];
+    global.fetch = async (url) => {
+        fetchedUrls.push(String(url));
+        if (String(url).includes('opensubtitles-v3.strem.io/subtitles/series/tt2661044%3A2%3A3.json')) {
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    subtitles: [
+                        { id: '1', lang: 'pob', url: 'https://subs5.strem.io/pob/1', subtitleFileName: 'Show.S02E03.WEB-DL.srt' },
+                        { id: '2', lang: 'eng', url: 'https://subs5.strem.io/eng/2', subtitleFileName: 'Show.S02E03.HDTV.x264-LOL.srt' },
+                        { id: '3', lang: 'hin', url: 'https://subs5.strem.io/hin/3', subtitleFileName: 'Show.S02E03.Hindi.srt' },
+                        { id: '4', lang: 'ron', url: 'https://subs5.strem.io/ron/4', subtitleFileName: 'Show.S02E03.Romanian.srt' }
+                    ]
+                })
+            };
+        }
+        return { ok: false, status: 404, text: async () => '' };
+    };
+
+    const subs = await StremioAddons.fetchSubtitles({ type: 'series', stremioId: 'tt2661044:2:3', imdbId: 'tt2661044', season: 2, episode: 3 });
+    assert.ok(fetchedUrls.some(u => u.includes('opensubtitles-v3.strem.io')), 'Must automatically query OpenSubtitles v3 public fallback');
+    assert.strictEqual(subs.length, 4);
+    assert.strictEqual(subs[0].lang, 'eng', 'English subtitles prioritized first');
+    assert.ok(subs[0].label.includes('English') && subs[0].label.includes('HDTV.x264-LOL'), 'Friendly language name & release hint shown');
+    assert.strictEqual(subs[1].lang, 'hin', 'Hindi subtitles prioritized second');
+
+    // Verify openAudioModal shows online addon subtitles in VLC mode even when stream has 0 embedded SPU tracks
+    const fnMatch = html.match(/function createTrackOptionButton[\s\S]*?function openSleepModal/);
+    assert.ok(fnMatch, 'openAudioModal block must exist');
+    const audioBtns = [];
+    const subBtns = [];
+    const makeList = (b) => ({ _h: '', set innerHTML(v) { this._h = v; b.length = 0; }, get innerHTML() { return this._h; }, appendChild(el) { b.push(el); } });
+    const modalEl = { classList: { add() {}, remove() {}, contains() { return false; } } };
+    let vlcSubUrlAdded = null;
+    const sandbox = {
+        window: {
+            __vlcNativeState: { active: true, tracks: { audio: [], spu: [], currentAudio: -1, currentSpu: -1 } },
+            __lastAddonSubtitles: subs,
+            __activeSubtitleState: { mode: 'off', url: '', vlcId: -1, label: '' },
+            __subtitleFetchStatus: 'done',
+            AndroidBridge: {
+                vlcGetTracksJson: () => JSON.stringify({ audio: [], spu: [], currentAudio: -1, currentSpu: -1 }),
+                vlcSetSubtitleTrack: () => true,
+                vlcAddSubtitle: (url) => { vlcSubUrlAdded = url; }
+            }
+        },
+        hls: null,
+        video: null,
+        escapeHtml: (s) => String(s),
+        showAspectToast: () => {},
+        applySubtitleSelection: async (item) => {
+            if (item && item.url) sandbox.window.AndroidBridge.vlcAddSubtitle(item.url, true);
+        },
+        document: {
+            getElementById: (id) => id === 'audioTrackModal' ? modalEl : (id === 'audioTrackList' ? makeList(audioBtns) : (id === 'subtitleTrackList' ? makeList(subBtns) : null)),
+            createElement: () => ({ className: '', innerHTML: '', onclick: null, style: {} })
+        }
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fnMatch[0].replace(/function openSleepModal$/, ''), sandbox);
+    sandbox.openAudioModal();
+    assert.strictEqual(subBtns.length, 5, 'Must list Off + 4 addon subtitles when VLC stream has 0 embedded SPU');
+    subBtns[1].onclick();
+    assert.strictEqual(vlcSubUrlAdded, 'https://subs5.strem.io/eng/2');
+
+    // Structural verification: cached local file attachment for VLC subtitles + OpenSubtitles preset in Addons UI
+    assert.ok(javaSrc.includes('writeSubtitleCacheFile') && javaSrc.includes('attachCachedSubtitleFile'));
+    assert.ok(javaSrc.includes('vlcLoadSubtitleContent'));
+    assert.ok(html.includes('https://opensubtitles-v3.strem.io/manifest.json'));
+    assert.ok(html.includes('id="localSubtitleFileInput"'));
+
+    delete global.fetch;
+});

@@ -50,7 +50,9 @@ import org.xmlpull.v1.XmlPullParserFactory;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.FilterInputStream;
@@ -59,6 +61,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.GZIPInputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -114,6 +118,8 @@ public class MainActivity extends Activity {
     private int mOpeningWatchdogRetries = 0;
     private long mLastStallRecordedMs = 0;
     private volatile int mLastFetchHttpStatus = 0;
+    private final ExecutorService mSubtitleExecutor = Executors.newSingleThreadExecutor();
+    private volatile long mSubtitleLoadSeq = 0;
     private final List<Long> mVlcStallTimestamps = new ArrayList<>();
     private static final long PTS_STALL_TIMEOUT_MS = 4500L;
     private static final long OPENING_TIMEOUT_MS = 9000L;
@@ -750,6 +756,10 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
                     try {
+                        if (trackId == -1 && mVlcPlayer.getSpuTrack() == -1) {
+                            emitVlcTracksToJs(true);
+                            return;
+                        }
                         boolean res = mVlcPlayer.setSpuTrack(trackId);
                         AppLogger.log("LibVLC", "Switched subtitle track to id=" + trackId + " (" + res + ")");
                         emitVlcTracksToJs(true);
@@ -763,21 +773,83 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void vlcAddSubtitle(String subUrl, boolean select) {
-            if (!isAllowedUrlWithSchemes(subUrl, ALLOWED_INTENT_SCHEMES)) {
+            if (subUrl == null || subUrl.trim().isEmpty()) return;
+            final String rawSubUrl = subUrl.trim();
+            final String cleanSubUrl = stripInternalProxyParams(rawSubUrl);
+            if (!isAllowedHttpUrl(cleanSubUrl)) {
                 AppLogger.log("Security", "Blocked vlcAddSubtitle with disallowed scheme: " + subUrl);
                 return;
             }
-            runOnUiThread(() -> {
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased() && subUrl != null && !subUrl.isEmpty()) {
-                    try {
-                        mVlcPlayer.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(subUrl), select);
-                        AppLogger.log("LibVLC", "Added subtitle slave: " + subUrl);
-                        if (mWebView != null) {
-                            mWebView.postDelayed(() -> emitVlcTracksToJs(true), 400);
-                        }
-                    } catch (Exception e) {
-                        AppLogger.log("LibVLC", "addSlave error: " + e.getMessage());
+            final long seq = ++mSubtitleLoadSeq;
+            final Uri parsedUri = Uri.parse(rawSubUrl);
+            final String customUa = parsedUri.getQueryParameter("__ua");
+            final String customRef = parsedUri.getQueryParameter("__ref");
+            final String customHdrs = parsedUri.getQueryParameter("__hdrs");
+
+            AppLogger.log("LibVLC", "Downloading external subtitle: " + cleanSubUrl);
+            mSubtitleExecutor.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    conn = openProxiedConnection(cleanSubUrl, null, customUa, customRef, customHdrs, 0);
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 400) {
+                        AppLogger.log("LibVLC", "Subtitle HTTP " + code + ": " + cleanSubUrl);
+                        notifySubtitleLoadResult(false, "Subtitle download failed (HTTP " + code + ")");
+                        return;
                     }
+                    String contentDisp = conn.getHeaderField("Content-Disposition");
+                    String contentType = conn.getContentType();
+                    String contentEnc = conn.getContentEncoding();
+                    InputStream rawStream = conn.getInputStream();
+                    if (contentEnc != null && contentEnc.toLowerCase(Locale.US).contains("gzip")) {
+                        rawStream = new GZIPInputStream(rawStream);
+                    }
+                    byte[] rawBytes = readBoundedBytes(rawStream, 5 * 1024 * 1024);
+                    if (rawBytes.length >= 2 && (rawBytes[0] & 0xFF) == 0x1F && (rawBytes[1] & 0xFF) == 0x8B) {
+                        try (GZIPInputStream gzis = new GZIPInputStream(new ByteArrayInputStream(rawBytes))) {
+                            rawBytes = readBoundedBytes(gzis, 5 * 1024 * 1024);
+                        }
+                    }
+                    rawBytes = stripUtf8Bom(rawBytes);
+                    if (rawBytes.length == 0) {
+                        notifySubtitleLoadResult(false, "Downloaded subtitle file was empty");
+                        return;
+                    }
+                    String ext = inferSubtitleExtension(cleanSubUrl, contentDisp, contentType, rawBytes);
+                    File subFile = writeSubtitleCacheFile("sub_" + Integer.toHexString(cleanSubUrl.hashCode()) + ext, rawBytes);
+                    attachCachedSubtitleFile(subFile, select, "External Subtitle (" + ext + ")", seq, cleanSubUrl);
+                } catch (Exception e) {
+                    AppLogger.log("LibVLC", "Subtitle download error: " + e.getMessage());
+                    notifySubtitleLoadResult(false, "Subtitle error: " + e.getMessage());
+                } finally {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Exception ignored) {}
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void vlcLoadSubtitleContent(String content, String filename, boolean select) {
+            if (content == null || content.trim().isEmpty()) {
+                notifySubtitleLoadResult(false, "Subtitle file is empty");
+                return;
+            }
+            if (content.length() > 5 * 1024 * 1024) {
+                notifySubtitleLoadResult(false, "Subtitle file too large (>5MB)");
+                return;
+            }
+            final long seq = ++mSubtitleLoadSeq;
+            final String safeName = filename != null ? filename.trim() : "local.srt";
+            mSubtitleExecutor.execute(() -> {
+                try {
+                    byte[] rawBytes = stripUtf8Bom(content.getBytes(StandardCharsets.UTF_8));
+                    String ext = inferSubtitleExtension(safeName, null, null, rawBytes);
+                    File subFile = writeSubtitleCacheFile("local_" + seq + ext, rawBytes);
+                    attachCachedSubtitleFile(subFile, select, safeName, seq, "local://" + safeName);
+                } catch (Exception e) {
+                    AppLogger.log("LibVLC", "Local subtitle error: " + e.getMessage());
+                    notifySubtitleLoadResult(false, "Local subtitle failed: " + e.getMessage());
                 }
             });
         }
@@ -1101,6 +1173,7 @@ public class MainActivity extends Activity {
 
     private void startVlcPlaybackInternal(String rawUrl, String title, long startAtSec, String aspectMode, boolean skipReferer, String bufferProfile) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) return;
+        mSubtitleLoadSeq++;
         try {
             ensureVlcPlayer();
             stopPtsWatchdog();
@@ -1198,6 +1271,7 @@ public class MainActivity extends Activity {
     }
 
     private void stopVlcPlayback(boolean restoreOpaqueWebView) {
+        mSubtitleLoadSeq++;
         mVlcActive = false;
         mVlcIsPlaying = false;
         mVlcResumeOnForeground = false;
@@ -1455,6 +1529,135 @@ public class MainActivity extends Activity {
                     "if (window.onNativeVlcEvent) window.onNativeVlcEvent('" + type + "', " + timeMs + ", " + lengthMs + ", " + paused + ");",
                     null
                 );
+            }
+        });
+    }
+
+    private void notifySubtitleLoadResult(boolean ok, String message) {
+        if (mWebView == null) return;
+        final String safeMsg = (message != null ? message : "")
+                .replace("\\", "\\\\")
+                .replace("'", "\\'")
+                .replace("\n", " ")
+                .replace("\r", " ");
+        runOnUiThread(() -> {
+            if (mWebView != null) {
+                mWebView.evaluateJavascript(
+                    "if (window.onNativeVlcSubtitleLoaded) window.onNativeVlcSubtitleLoaded(" + ok + ", '" + safeMsg + "');",
+                    null
+                );
+            }
+        });
+    }
+
+    private static byte[] readBoundedBytes(InputStream is, int maxBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = is.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) {
+                throw new IOException("Subtitle exceeds max allowed size");
+            }
+            baos.write(buf, 0, n);
+        }
+        return baos.toByteArray();
+    }
+
+    private static byte[] stripUtf8Bom(byte[] data) {
+        if (data != null && data.length >= 3
+                && (data[0] & 0xFF) == 0xEF
+                && (data[1] & 0xFF) == 0xBB
+                && (data[2] & 0xFF) == 0xBF) {
+            byte[] trimmed = new byte[data.length - 3];
+            System.arraycopy(data, 3, trimmed, 0, trimmed.length);
+            return trimmed;
+        }
+        return data != null ? data : new byte[0];
+    }
+
+    private static String inferSubtitleExtension(String pathOrName, String contentDisp, String contentType, byte[] rawBytes) {
+        String[] nameSources = new String[]{contentDisp, pathOrName};
+        for (String src : nameSources) {
+            if (src == null) continue;
+            String lower = src.toLowerCase(Locale.US);
+            if (lower.contains(".vtt")) return ".vtt";
+            if (lower.contains(".ass")) return ".ass";
+            if (lower.contains(".ssa")) return ".ssa";
+            if (lower.contains(".sub")) return ".sub";
+            if (lower.contains(".srt")) return ".srt";
+        }
+        if (contentType != null) {
+            String ct = contentType.toLowerCase(Locale.US);
+            if (ct.contains("vtt")) return ".vtt";
+            if (ct.contains("subrip") || ct.contains("srt")) return ".srt";
+            if (ct.contains("ass") || ct.contains("ssa")) return ".ass";
+        }
+        if (rawBytes != null && rawBytes.length > 0) {
+            int headLen = Math.min(rawBytes.length, 512);
+            String head = new String(rawBytes, 0, headLen, StandardCharsets.UTF_8);
+            if (head.startsWith("WEBVTT")) return ".vtt";
+            if (head.contains("[Script Info]")) return ".ass";
+            if (head.contains("-->")) {
+                return head.contains(".") && !head.contains(",") ? ".vtt" : ".srt";
+            }
+        }
+        return ".srt";
+    }
+
+    private File writeSubtitleCacheFile(String fileName, byte[] data) throws IOException {
+        File subsDir = new File(getCacheDir(), "subs");
+        if (!subsDir.exists()) subsDir.mkdirs();
+        File[] existing = subsDir.listFiles();
+        if (existing != null && existing.length > 20) {
+            Arrays.sort(existing, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (int i = 0; i < existing.length - 20; i++) {
+                try { existing[i].delete(); } catch (Exception ignored) {}
+            }
+        }
+        File outFile = new File(subsDir, fileName);
+        try (FileOutputStream fos = new FileOutputStream(outFile, false)) {
+            fos.write(data);
+        }
+        return outFile;
+    }
+
+    private void attachCachedSubtitleFile(File subFile, boolean select, String label, long seq, String sourceLabel) {
+        runOnUiThread(() -> {
+            if (seq != mSubtitleLoadSeq || !mVlcActive || mVlcPlayer == null || mVlcPlayer.isReleased()) {
+                return;
+            }
+            try {
+                boolean added = mVlcPlayer.addSlave(IMedia.Slave.Type.Subtitle, Uri.fromFile(subFile), select);
+                AppLogger.log("LibVLC", "Attached cached subtitle (" + subFile.getName() + ", select=" + select + ", ok=" + added + "): " + sourceLabel);
+                emitVlcTracksToJs(true);
+                mWatchdogHandler.postDelayed(() -> {
+                    if (seq != mSubtitleLoadSeq || !mVlcActive || mVlcPlayer == null || mVlcPlayer.isReleased()) return;
+                    try {
+                        if (select && mVlcPlayer.getSpuTrack() == -1) {
+                            MediaPlayer.TrackDescription[] tracks = mVlcPlayer.getSpuTracks();
+                            if (tracks != null) {
+                                int targetId = -1;
+                                for (MediaPlayer.TrackDescription td : tracks) {
+                                    if (td != null && td.id != -1) targetId = td.id;
+                                }
+                                if (targetId != -1) {
+                                    mVlcPlayer.setSpuTrack(targetId);
+                                    AppLogger.log("LibVLC", "Auto-selected newly attached subtitle id=" + targetId);
+                                }
+                            }
+                        }
+                        emitVlcTracksToJs(true);
+                    } catch (Exception ignored) {}
+                }, 350);
+                if (mWebView != null) {
+                    mWebView.postDelayed(() -> emitVlcTracksToJs(true), 800);
+                }
+                notifySubtitleLoadResult(added, added ? ("✔ Subtitle active: " + label) : ("Could not load subtitle: " + label));
+            } catch (Exception e) {
+                AppLogger.log("LibVLC", "addSlave cached error: " + e.getMessage());
+                notifySubtitleLoadResult(false, "Subtitle error: " + e.getMessage());
             }
         });
     }
@@ -2144,7 +2347,18 @@ public class MainActivity extends Activity {
                 String[] mimetypes = {"text/*", "application/*", "*/*"};
                 intent.putExtra(Intent.EXTRA_MIME_TYPES, mimetypes);
                 try {
-                    startActivityForResult(Intent.createChooser(intent, "Select Playlist File"), FILE_CHOOSER_REQUEST_CODE);
+                    String[] accepts = fileChooserParams != null ? fileChooserParams.getAcceptTypes() : null;
+                    boolean isSubChooser = false;
+                    if (accepts != null) {
+                        for (String a : accepts) {
+                            if (a != null && (a.contains("srt") || a.contains("vtt") || a.contains("ass") || a.contains("sub"))) {
+                                isSubChooser = true;
+                                break;
+                            }
+                        }
+                    }
+                    String pickerTitle = isSubChooser ? "Select Subtitle File (.srt, .vtt, .ass)" : "Select File";
+                    startActivityForResult(Intent.createChooser(intent, pickerTitle), FILE_CHOOSER_REQUEST_CODE);
                     return true;
                 } catch (Exception e) {
                     AppLogger.log("FileChooser", "Error launching chooser: " + e.getMessage());
@@ -2414,6 +2628,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         AppLogger.log("Lifecycle", "onDestroy");
+        mSubtitleLoadSeq++;
+        mSubtitleExecutor.shutdownNow();
         mWatchdogHandler.removeCallbacksAndMessages(null);
         stopVlcPlayback(false);
         if (mVlcPlayer != null) {
