@@ -19,10 +19,17 @@ aapt package -f -m \
 echo "=== STEP 2: Compiling Java with javac ==="
 rm -rf build
 mkdir -p build/classes
-javac -cp android.jar -d build/classes src/org/streamsutra/app/*.java
+JAVAC_CP="android.jar:libs/libvlc.jar:libs/androidx-annotation.jar"
+javac -cp "$JAVAC_CP" -d build/classes src/org/streamsutra/app/*.java
 
 echo "=== STEP 3: Converting bytecode to classes.dex with d8 ==="
-d8 --lib android.jar --output build/ build/classes/org/streamsutra/app/*.class
+DEX_INPUTS=$(find build/classes -name '*.class')
+for j in libs/libvlc.jar libs/androidx-annotation.jar libs/androidx-collection.jar libs/androidx-livedata-core.jar libs/androidx-core.jar; do
+  if [ -f "$j" ]; then
+    DEX_INPUTS="$DEX_INPUTS $j"
+  fi
+done
+d8 --min-api 21 --lib android.jar --output build/ $DEX_INPUTS
 
 echo "=== STEP 4: Packaging resource APK with In-App Assets & Engines ==="
 aapt package -f \
@@ -32,8 +39,17 @@ aapt package -f \
   -I android.jar \
   -F build/unaligned.apk
 
-echo "=== STEP 5: Adding classes.dex to APK ==="
-(cd build && aapt add unaligned.apk classes.dex)
+echo "=== STEP 5: Adding classes.dex and native LibVLC JNI libs to APK ==="
+rm -rf build/pkg
+mkdir -p build/pkg
+cp build/classes.dex build/pkg/classes.dex
+JNI_ARGS=""
+if [ -d "libs/jni" ]; then
+  mkdir -p build/pkg/lib
+  cp -rf libs/jni/* build/pkg/lib/
+  JNI_ARGS=$(cd build/pkg && find lib -type f | sort)
+fi
+(cd build/pkg && aapt add ../unaligned.apk classes.dex $JNI_ARGS)
 
 echo "=== STEP 6: Zip-aligning APK (4-byte alignment) ==="
 zipalign -p -f 4 build/unaligned.apk build/aligned.apk

@@ -122,6 +122,9 @@
         genresTV: GENRES_TV,
         languages: LANGUAGES,
         getApiKey,
+        clearCache() {
+            cache.clear();
+        },
         setApiKey(key) {
             try {
                 localStorage.setItem('streamsutra_tmdb_api_key', (key || '').trim());
