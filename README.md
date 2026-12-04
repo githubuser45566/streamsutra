@@ -5,10 +5,10 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-5.0%2B%20(API%2021--34)-green.svg)](AndroidManifest.xml)
-[![Version](https://img.shields.io/badge/Version-1.1.0-orange.svg)](AndroidManifest.xml)
+[![Version](https://img.shields.io/badge/Version-1.3.0-orange.svg)](AndroidManifest.xml)
 [![Package](https://img.shields.io/badge/Package-org.streamsutra.app-purple.svg)](AndroidManifest.xml)
 [![Tests](https://img.shields.io/badge/E2E%20Tests-207%2F207%20Passed-brightgreen.svg)](tests/)
-[![Size](https://img.shields.io/badge/APK%20Size-~340%20KB-success.svg)](#building-from-source)
+[![Size](https://img.shields.io/badge/APK%20Size-~20%20MB-success.svg)](#building-from-source)
 
 ---
 

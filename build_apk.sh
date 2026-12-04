@@ -5,7 +5,7 @@ APP_DIR="/data/data/com.termux/files/home/streamsutra"
 cd "$APP_DIR"
 
 echo "=========================================================="
-echo "🚀 Building StreamSutra Standalone Android APK (v1.2.0)"
+echo "🚀 Building StreamSutra Standalone Android APK (v1.3.0)"
 echo "   Open Bring-Your-Own-Content Media Player"
 echo "=========================================================="
 
@@ -94,7 +94,7 @@ if [ -d "/sdcard/Download" ]; then
 fi
 
 echo "=========================================================="
-echo "🎉 SUCCESS: StreamSutra v1.2.0 Built & Signed Successfully!"
+echo "🎉 SUCCESS: StreamSutra v1.3.0 Built & Signed Successfully!"
 echo "📍 App APK: $OUT_APK"
 echo "📍 Download Path: /sdcard/Download/StreamSutra/StreamSutra.apk"
 ls -lh "$OUT_APK" /sdcard/Download/StreamSutra/StreamSutra.apk 2>/dev/null || ls -lh "$OUT_APK"

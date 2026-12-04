@@ -6016,7 +6016,7 @@
                     <button id="checkUpdateMenuBtn" class="top-menu-item">🔄 Check for Updates</button>
                     <button id="openLogBtn" class="top-menu-item">📋 Application Logs</button>
                     <button id="openChangelogBtn" class="top-menu-item">✨ About & Docs</button>
-                    <span class="ott-version-pill" id="brandVersionPill" style="margin: 6px 10px; display: inline-block;">v1.2.0</span>
+                    <span class="ott-version-pill" id="brandVersionPill" style="margin: 6px 10px; display: inline-block;">v1.3.0</span>
                 </div>
             </div>
             <div class="tv-clock" id="tvClock">--:-- --</div>
@@ -6694,7 +6694,7 @@
                 <div class="changelog-box">
                     <div style="text-align: center; margin-bottom: 8px;">
                         <h2 style="color: #fff; font-size: 18px;">StreamSutra Media Player</h2>
-                        <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">Open-Source Bring-Your-Own-Content Player • Version 1.2.0</p>
+                        <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">Open-Source Bring-Your-Own-Content Player • Version 1.3.0</p>
                         <p style="color: #34c759; font-size: 11px; margin-top: 2px;">✔ 100% Free & Open-Source • M3U, Xtream (Live/VOD/Series) & Stalker Portal</p>
                     </div>
 
@@ -7932,7 +7932,7 @@
         };
         function exportBackupJson() {
             const payload = {
-                version: '1.2.0',
+                version: '1.3.0',
                 exportedAt: new Date().toISOString(),
                 favorites: JSON.parse(localStorage.getItem('livetv_favs') || '[]'),
                 profiles: getSavedProfiles(),
@@ -8208,7 +8208,7 @@
         let hls = null;
 
         // Initialize App with robust error shielding
-        const APP_VERSION = '1.2.0';
+        const APP_VERSION = '1.3.0';
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
 
         function compareSemver(a, b) {
@@ -8290,7 +8290,7 @@
         }
 
         async function init() {
-            console.info('StreamSutra v1.2.0 initializing...');
+            console.info('StreamSutra v1.3.0 initializing...');
             setTimeout(() => { checkForAppUpdate(false); }, 3500);
 
             try {
