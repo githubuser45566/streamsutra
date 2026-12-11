@@ -8,27 +8,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  node-tests:
-    name: Node Unit & E2E Suites
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Check build script shell syntax
-        run: bash -n build_apk.sh
-
-      - name: Run unit & integration suite
-        run: node tests/test_stremio_addons.js
-
-      - name: Run 4-tier E2E suite
-        run: node tests/run_e2e_tests.js
-
   android-apk-build:
     name: Android Debug APK Build & Verify
     runs-on: ubuntu-latest
@@ -44,11 +23,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools build-tools;34.0.0'
 
-      - name: Install pinned Android build-tools 34.0.0
+      - name: Resolve pinned Android build-tools 34.0.0
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "build-tools;34.0.0"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_HOME or ANDROID_SDK_ROOT not set}}"
           BT_DIR="${SDK_ROOT}/build-tools/34.0.0"
           test -d "$BT_DIR"
@@ -63,3 +42,31 @@ jobs:
           name: streamsutra-debug-apk
           path: StreamSutra.apk
           retention-days: 7
+
+  node-tests:
+    name: Node Unit & E2E Suites
+    needs: android-apk-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: streamsutra-debug-apk
+          path: .
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check build script shell syntax
+        run: bash -n build_apk.sh
+
+      - name: Run unit & integration suite
+        run: node tests/test_stremio_addons.js
+
+      - name: Run 4-tier E2E suite
+        run: node tests/run_e2e_tests.js

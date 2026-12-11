@@ -48,10 +48,10 @@ function runTier(tier) {
     const duration = ((Date.now() - t0) / 1000).toFixed(2);
     const output = (res.stdout || '') + (res.stderr || '');
 
-    // Parse node:test output
-    const passMatch = output.match(/ℹ pass (\d+)/);
-    const failMatch = output.match(/ℹ fail (\d+)/);
-    const totalMatch = output.match(/ℹ tests (\d+)/);
+    // Parse node:test output (supports Node 20 TAP '#' and Node 22/24 'ℹ' counters)
+    const passMatch = output.match(/(?:ℹ|#) pass (\d+)/);
+    const failMatch = output.match(/(?:ℹ|#) fail (\d+)/);
+    const totalMatch = output.match(/(?:ℹ|#) tests (\d+)/);
 
     const passed = passMatch ? parseInt(passMatch[1], 10) : 0;
     const failed = failMatch ? parseInt(failMatch[1], 10) : 0;
