@@ -62,6 +62,16 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Set up Android SDK build-tools for APK verification
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools build-tools;34.0.0'
+
+      - name: Add Android build-tools 34.0.0 to PATH
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_HOME or ANDROID_SDK_ROOT not set}}"
+          echo "${SDK_ROOT}/build-tools/34.0.0" >> "$GITHUB_PATH"
+
       - name: Check build script shell syntax
         run: bash -n build_apk.sh
 
