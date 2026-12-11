@@ -1,182 +1,162 @@
 # StreamSutra (स्ट्रीम सूत्रा)
 
-> **Open-Source Bring-Your-Own-Content (BYOC) Media Player for Android**  
-> *Lightweight • Resilient • TV Ergonomics • Zero Bloat*
+> **Open-Source Bring-Your-Own-Content (BYOC) Hybrid Media Player for Android (`arm64-v8a`)**
+>
+> *Hybrid LibVLC + Artplayer/HLS • Stremio v3 BYOC • Multi-View • TV Ergonomics*
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/githubuser45566/streamsutra/actions/workflows/ci.yml/badge.svg)](https://github.com/githubuser45566/streamsutra/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/Code%20License-MIT-blue.svg)](LICENSE)
+[![Third-Party Notices](https://img.shields.io/badge/Third--Party-LGPL--2.1%2B%20%7C%20Apache--2.0%20%7C%20MIT-informational.svg)](THIRD_PARTY_NOTICES.md)
 [![Android](https://img.shields.io/badge/Android-5.0%2B%20(API%2021--34)-green.svg)](AndroidManifest.xml)
-[![Version](https://img.shields.io/badge/Version-1.3.0-orange.svg)](AndroidManifest.xml)
-[![Package](https://img.shields.io/badge/Package-org.streamsutra.app-purple.svg)](AndroidManifest.xml)
-[![Tests](https://img.shields.io/badge/E2E%20Tests-207%2F207%20Passed-brightgreen.svg)](tests/)
-[![Size](https://img.shields.io/badge/APK%20Size-~20%20MB-success.svg)](#building-from-source)
+[![ABI](https://img.shields.io/badge/ABI-arm64--v8a-lightgrey.svg)](libs/jni/arm64-v8a/)
+[![Version](https://img.shields.io/badge/Version-1.4.0-orange.svg)](AndroidManifest.xml)
+[![APK Size](https://img.shields.io/badge/APK%20Size-~20%20MB-success.svg)](#building-from-source)
 
 ---
 
 ## 📖 Overview
 
-**StreamSutra** (from Sanskrit *Sutra* — code, formula, or thread) is a clean, modern, and ultra-lightweight Android media player engineered strictly under the **Bring-Your-Own-Content (BYOC)** paradigm.
+**StreamSutra** is an ad-free, open-source Android media player built strictly around the **Bring-Your-Own-Content (BYOC)** model.
 
-Unlike ad-infested commercial IPTV apps that lock features behind subscriptions or bundle dubious scrapers, StreamSutra delivers an ad-free, standalone hybrid engine designed for fluid playback of your own personal IPTV playlists, local `.m3u` files, and Xtream Codes accounts.
+It pairs an Android native shell (**WebView + `HttpProxy` + embedded LibVLC `3.0.21 Vetinari`**) with an in-app HTML/CSS/JS player & discovery interface (**Artplayer `v5.2.5` + `hls.js v1.7.4` + Stremio Addon Protocol v3 client**) to play your own Live IPTV playlists, Xtream Codes accounts, XMLTV guides, local `.m3u` files, and user-installed Stremio VOD addons.
+
+---
+
+## 📱 Device Support, Requirements & Scope
+
+### Supported Devices
+- **OS:** Android `5.0` to Android `14` (`minSdkVersion 21`, `targetSdkVersion 34`)
+- **CPU Architecture (ABI):** **`arm64-v8a` only**. The bundled native libraries in [libs/jni/arm64-v8a/](libs/jni/arm64-v8a/) target 64-bit ARM devices; older 32-bit `armeabi-v7a` devices and `x86`/`x86_64` emulators without ARM64 translation are not supported by this APK.
+- **Hardware / Input:** Touch phones/tablets and Android TV / remote D-Pad (`0–9` numpad zapping supported).
+
+### Built-In vs. User-Provided (BYOC) Features
+| Capability | Out-of-the-Box (Built-In) | User-Provided / External Setup Required |
+|---|---|---|
+| **Sample Channels & Films** | Starter [assets/playlist.m3u](assets/playlist.m3u) + `Open Cinema` CC-BY shorts | Your personal M3U/M3U8 URL, local `.m3u` file, Xtream Codes credentials, or XMLTV EPG URL |
+| **VOD Catalogs & Metadata** | `Cinemeta` catalog metadata (`v3-cinemeta.strem.io`) | Optional personal **TMDb v3 API key** for TMDb discovery/episode metadata |
+| **Movie & Series Streams** | Legal `Open Cinema` CC-BY sample streams only | Your own **Stremio v3 addon** manifest URLs or local **TorrServe** server (`http://<host>:8090`) |
+| **Subtitles & Multi-Audio** | LibVLC embedded SPU/multi-audio + HLS tracks + `OpenSubtitles v3` lookup | None (OpenSubtitles v3 works publicly; local `.srt`/`.vtt` depends on stream/addon) |
+| **Skip Intro / Recap / Credits** | Embedded LibVLC chapters + **TheIntroDB v4** anonymous lookups + heuristic fallback | Optional personal **TheIntroDB API key** for higher request limits |
 
 ---
 
 ## ✨ Key Features
 
-### 📡 1. Bring-Your-Own-Content (BYOC) Engine
-- **Remote IPTV URLs:** Plug in any HTTPS or local LAN playlist URL (`.m3u` / `.m3u8`). Direct socket fetch bypasses web CORS restrictions.
-- **Local Storage Ingestion:** Browse and load `.m3u` files directly from internal storage or SD card.
-- **Xtream Codes API:** Native authentication (`Host:Port`, `Username`, `Password`) to ingest live categories and channels dynamically.
-- **XMLTV EPG Guide:** Map electronic program guides seamlessly with live schedule progress bars.
-- **Offline Resilient:** Instant startup via device IndexedDB caching—your channel guide is ready before network calls complete.
+### 📡 1. Hybrid Playback Router (Artplayer + LibVLC `3.0.21`)
+- **Pre-Flight Routing (`shouldUseNativeVlcPlayer`):** Live standard `.m3u8` HLS streams run via Artplayer + `hls.js`, while VOD streams, `.mkv`/`.ts`/`.mpd`, extensionless IPTV proxies, and custom-header (`User-Agent`/`Referer`) or non-CORS streams route directly to native **LibVLC** on a dedicated background `ExecutorService` (`mVlcEngineExecutor`) to avoid UI freezes.
+- **Hot-Handover & Watchdog Profiles:** Live HLS failures automatically hand over to native LibVLC; LibVLC adapts between `fast-zap` and `jitter-shield` buffering profiles with PTS stall watchdogs (`4.5s` Live / `15s` VOD).
+- **Local `HttpProxy` & Native HTTP Bridge:** Bypasses WebView CORS and mixed-content restrictions for remote M3U/XMLTV/Stremio manifests and custom-header streams.
 
-### 🎮 2. Exclusive Custom In-Player HUD
-- **Zero Browser Control Bleed:** Standard browser media controls are completely eliminated in favor of an ergonomic, custom translucent HUD.
-- **One-Tap Play / Pause:** Responsive single-tap play/pause in both portrait and fullscreen orientations.
-- **Animated Center Ripple Badge:** Crisp, high-contrast play/pause indicators that confirm actions without obscuring the stream.
-- **Touch Swipe Surfing:** Horizontal left/right swipe gestures in fullscreen for fast channel switching.
-- **In-Player Translucent Channel Drawer:** Browse, filter, and switch between channels during fullscreen playback without interrupting the active stream.
+### 🎬 2. Movies, Series & Stremio v3 BYOC Discovery
+- **Stremio Protocol v3 Client:** Supports `/manifest.json`, `/catalog`, `/meta`, `/stream`, and `/subtitles` plus `stremio://` deep links and `AndroidBridge` fallback.
+- **Hotstar-Inspired Title Detail UI:** 16:9 hero backdrop, crisp primary `Resume` CTA with bottom progress fill, **`Watch from Beginning S1 E1`**, underlined season tabs (`#seasonTabs`), compact episode list with per-episode progress bars, and direct stream/torrent picker (`⚡`).
+- **Continue Watching & Timestamp-Safe Source Switching:** Tracks movies and per-episode Series progress (`episodesProgress`), opens Series Detail directly from Continue Watching, preserves live playback timestamps across server/source switches (including TorrServe), and stays docked cleanly across Live/Movies/Series tabs without startup auto-play.
 
-### 📺 3. Dual Multi-View Split Screen
-- **Simultaneous 2-Channel Playback:** Watch two live streams at once—side-by-side in landscape or stacked in portrait.
-- **1-Tap Audio Focus:** Tap either screen to transfer audio focus instantly while keeping both video feeds live.
+### ⏭ 3. Skip Intro / Recap / Preview / Credits & Same-Source Next Episode
+- **TheIntroDB v4 + LibVLC Chapters:** Fetches community timestamps from `https://api.theintrodb.org/v4/media` (`imdb_id` → `tvdb_id` → `tmdb_id` with HTTP `429` backoff and local caching) and reads embedded LibVLC chapters (`intro`/`credits`), surfacing **`Skip Recap` / `Skip Intro` / `Skip Preview`** and **`Up Next`** overlays (`#vodSkipIntroBtn`, `#vodNextEpisodeCard`).
+- **Same-Source Episode Rollover:** `selectBestMatchingStream()` matches the next episode from the same `bingeGroup`, addon, CDN host, and quality profile while filtering out duplicate URLs and mismatched episode tags.
 
-### 🛋 4. TV Ergonomics & Zapping
-- **Quick-Flip Recents Tray:** Instant bottom bar displaying your last 8 watched channels with live channel logos and titles.
-- **0–9 Remote Numeric Keypad Zapping:** Direct channel jumping via physical numeric keys or on-screen keypad with glowing OSD banner.
-- **Android TV Remote Navigation:** Full hardware D-Pad support (Up, Down, Left, Right, Enter, Back) for leanback television setups.
-
-### 🔊 5. Advanced Audio & Subtitles
-- **HLS Multi-Audio Selector:** Switch on-the-fly between multi-language audio streams (Hindi, English, Tamil, Telugu, etc.).
-- **Closed Caption & Subtitles:** Clean toggle for embedded HLS subtitle tracks.
-
-### ⏱ 6. Sleep Timer
-- Configurable countdown options: **15m, 30m, 60m, 120m**.
-- Graceful 10-second volume fadeout before pausing playback to ensure peaceful sleep without abrupt audio cutoff.
-
-### 🔍 7. Picture-in-Picture & Diagnostics
-- **Native Picture-in-Picture (PiP):** Floating background playback with automatic aspect ratio matching.
-- **Real-Time Diagnostics Console:** Built-in log terminal (`streamsutra_debug.log`) with live filtering, copy-to-clipboard, and log clearance.
-
----
-
-## ⚖️ Legal & BYOC Compliance
-
-> [!IMPORTANT]
-> **StreamSutra does NOT host, scrape, provide, or distribute any copyrighted media streams, TV channels, or video content.**
-
-- StreamSutra is purely an open-source media player software application (similar to VLC, Kodi, or mpv).
-- The starter playlist bundled in this repository is strictly limited to verified, public-domain, Creative Commons, and official Free-to-Air (FTA) educational and public service broadcasts.
-- Users are solely responsible for supplying their own legal streaming URLs and respecting their local copyright laws.
+### 🎮 4. Live TV Ergonomics, Multi-View & PiP
+- **BYOC Live IPTV:** Remote `.m3u`/`.m3u8`/`.m3u.gz` URLs, local storage `.m3u` files, Xtream Codes API, and compressed XMLTV EPG schedules with IndexedDB caching.
+- **Custom Fullscreen HUD:** Swipe surfing, fullscreen channel drawer, dynamic Category/Language/Quality/Country cascading filters, `0–9` keypad + D-Pad TV remote navigation, Quick-Flip recents, and Sleep Timer (`15m`–`120m`).
+- **Dual Multi-View Split Screen:** Simultaneous 2-channel live playback with 1-tap audio focus switching.
+- **Picture-in-Picture & Diagnostics:** Native Android PiP returning cleanly to the active tab, plus live diagnostic log console (`📋 Logs`) mirroring output to `/sdcard/Download/streamsutra_debug.log`.
 
 ---
 
 ## 🛠 Architecture & Tech Stack
 
+```text
+StreamSutra (org.streamsutra.app — API 21–34, arm64-v8a)
+├── Native Android Shell (src/org/streamsutra/app/MainActivity.java, ~2,905 LOC)
+│   ├── Fullscreen WebView serving https://streamsutra.app/index.html from assets/
+│   ├── AndroidBridge (@JavascriptInterface) + native HttpURLConnection / CORS bypass
+│   ├── Embedded LibVLC 3.0.21 Vetinari on serial ExecutorService (mVlcEngineExecutor)
+│   ├── Localhost HttpProxy, PiP controller & ONC memory firewall (onTrimMemory)
+│   └── File logger -> /sdcard/Download/streamsutra_debug.log
+│
+└── Web Application Layer (assets/)
+    ├── index.html          # SPA tabs, HUD, Detail/Sources/Addons modals, Watch History, Overlays
+    ├── stremio_addons.js   # Stremio v3 client, same-source matcher, TheIntroDB v4 client
+    ├── sources_engine.js   # Stream resolution aggregator
+    ├── tmdb_engine.js      # Optional user-key TMDb v3 client
+    ├── artplayer.js        # Artplayer v5.2.5 (MIT)
+    ├── hls.min.js          # hls.js v1.7.4 (Apache-2.0)
+    ├── webtor_sdk.js       # Webtor Embed SDK v0.2.19 (MIT)
+    ├── media_catalog.js / epg_data.js / playlist.m3u / hrtfs/
 ```
-StreamSutra Architecture
-┌────────────────────────────────────────────────────────┐
-│               Android Native Shell (Java)              │
-│  - MainActivity.java (~900 LOC)                        │
-│  - Hardware-Accelerated Fullscreen WebView             │
-│  - AndroidX Picture-in-Picture (PiP) Manager           │
-│  - External Player & Intent Bridge                     │
-│  - Native Log Writer (streamsutra_debug.log)           │
-└──────────────────────────┬─────────────────────────────┘
-                           │ @JavascriptInterface Bridge
-┌──────────────────────────▼─────────────────────────────┐
-│                 Web Application Core                   │
-│  - index.html (Responsive Mobile & TV HUD)             │
-│  - hls.min.js (HLS Live & VOD Protocol Engine)         │
-│  - sources_engine.js (User-Configured BYOC Engine)     │
-│  - tmdb_engine.js (Metadata & Artwork Discovery)       │
-│  - playlist.m3u (Verified Starter Open Playlist)       │
-└────────────────────────────────────────────────────────┘
-```
-
-- **App Package:** `org.streamsutra.app`
-- **Minimum SDK:** Android 5.0 (API 21)
-- **Target SDK:** Android 14 (API 34)
-- **Binary Size:** **~340 KB** (Zero bloated native libraries)
 
 ---
 
 ## 🚀 Building from Source
 
-StreamSutra can be built completely on an Android device via **Termux** or on any Linux / macOS workstation using standard Android SDK tools:
+StreamSutra uses a **headless shell build (`build_apk.sh`)** with **no Gradle wrapper**, supporting **Termux (on Android)** as well as **Linux / macOS** workstations with Android SDK build-tools.
 
-### Prerequisites (Termux / Linux)
-```bash
-# Install toolchain packages in Termux
-pkg update
-pkg install openjdk-17 aapt apksigner zipalign nodejs
-```
+### Prerequisites
+- **On Android (Termux):**
+  ```bash
+  pkg update
+  pkg install openjdk-17 aapt d8 apksigner zipalign nodejs
+  ```
+- **On Linux / macOS:**
+  - JDK 17 (`javac`, `keytool`), Node.js `>= 18`, and Android SDK **Build-Tools `34.0.0`** (`aapt`, `d8`, `zipalign`, `apksigner`) either on `PATH` or pointed to by `ANDROID_HOME` / `ANDROID_BUILD_TOOLS_DIR`.
 
-### Build & Sign Release APK
+### Build a Debug-Signed APK (Local Testing & Sideloading)
 ```bash
-# Clone the repository
-git clone https://github.com/your-username/streamsutra.git
+git clone https://github.com/githubuser45566/streamsutra.git
 cd streamsutra
 
-# Run automated compile and sign pipeline
+bash build_apk.sh
+```
+By default, `build_apk.sh` signs with a standard local `debug.keystore` (password `android`, alias `androiddebugkey`).
+- **APK Output:** `./StreamSutra.apk` (`~20 MB`, 4-byte zipaligned, v1/v2/v3 signed).
+- **Termux Copy:** When `/sdcard/Download` exists and is writable, also copies to `/sdcard/Download/StreamSutra/StreamSutra.apk` and cleans up any legacy `/sdcard/Download/StreamSutra.apk`.
+
+### Production Release Signing (Maintainers)
+Do **not** distribute debug-signed builds as public releases. Supply your private release keystore via environment variables:
+```bash
+export STREAMSUTRA_KEYSTORE="/path/to/release.keystore"
+export STREAMSUTRA_KEY_ALIAS="streamsutra-release"
+export STREAMSUTRA_KS_PASS="your-keystore-password"
+export STREAMSUTRA_KEY_PASS="your-key-password"
 bash build_apk.sh
 ```
 
-Upon successful build:
-- Output APK: `StreamSutra.apk` (and deployed to `/sdcard/Download/StreamSutra.apk`)
-- Verified with **v1 (JAR)**, **v2**, and **v3** signature schemes
-- 4-byte zipaligned
+---
+
+## 🧪 Automated Testing & CI Verification
+
+GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main`:
+
+1. **JS Unit, Protocol & UI Regression Suite (27 tests):**
+   ```bash
+   node tests/test_stremio_addons.js
+   ```
+   Covers legal defaults, Stremio v3 normalization/CORS fallback, LibVLC routing/profiles/ANR threading invariants, M3U/XMLTV parsing, UI layout/PiP contracts, same-source matching, episode resume, Hotstar Detail UI, and TheIntroDB v4 client behavior (using mocked HTTP responses).
+2. **4-Tier E2E Test Suite (207 tests across Tiers 1–4):**
+   ```bash
+   node tests/run_e2e_tests.js
+   ```
+3. **Headless Android APK Build Check (CI pinned `build-tools;34.0.0`):**
+   Validates `bash -n build_apk.sh`, compiles Java + `d8` dex + `libvlc` native packaging cleanly into a debug-signed APK, and verifies alignment and v1/v2/v3 signatures.
+
+> [!NOTE]
+> CI verifies the Node.js suites (with mocked WebView/network bridges) and confirms that the APK compiles, packages, aligns, and signs cleanly. **Interactive video playback, PiP, and native LibVLC runtime behavior still require manual on-device testing on an `arm64-v8a` Android device.**
 
 ---
 
-## 🧪 Automated Testing Suite
+## ⚖️ Legal & Third-Party Licenses
 
-StreamSutra features a comprehensive 4-tier End-to-End (E2E) testing suite with **207 automated tests**:
+> [!IMPORTANT]
+> **StreamSutra does NOT host, scrape, provide, or distribute copyrighted movies, TV series, or commercial broadcasts.**
 
-```bash
-# Run complete test suite
-node tests/run_e2e_tests.js
-```
-
-```
-======================================================================
-   E2E EXECUTION SUMMARY MATRIX
-======================================================================
-   Tier 1: Feature Coverage (18 features x 5 tests)     :  90 /  90 PASSED
-   Tier 2: Boundary & Corner Cases (18 features x 5)    :  90 /  90 PASSED
-   Tier 3: Cross-Feature Combinations (18 pairs)        :  18 /  18 PASSED
-   Tier 4: Real-World Application Scenarios (9 E2E)     :   9 /   9 PASSED
-----------------------------------------------------------------------
-   TOTAL TESTS EXECUTED : 207
-   TOTAL TESTS PASSED   : 207
-   OVERALL SUCCESS RATE : 100.0%
-======================================================================
-```
+- **First-Party Code:** Licensed under the **MIT License** ([LICENSE](LICENSE)).
+- **Third-Party Libraries & Sample Content:** StreamSutra embeds **LGPL-2.1+**, **Apache-2.0**, **Apache-2.0 WITH LLVM-exception**, and **MIT** libraries alongside **CC-BY 3.0** sample Blender Open Movies (`Big Buck Bunny`, `Tears of Steel`, `Sintel`). Starter TV URLs in [assets/playlist.m3u](assets/playlist.m3u) point to third-party public/free-to-air broadcasters under their own terms.
+- Read **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)** for complete component versions, copyright attributions, and external BYOC service disclaimers before redistributing binaries.
 
 ---
 
-## 🐞 Reporting Bugs & Diagnostic Logs
+## 🐞 Diagnostic Logs
 
-If you encounter any stream playback error, unexpected crash, or interface issue, StreamSutra provides built-in tools to capture and export diagnostic logs:
-
-### 1. In-App Live Diagnostic Terminal
-- Tap the **`📋 Logs`** button located in the top navigation bar at any time.
-- The real-time console shows live application lifecycle, WebView events, network requests, and HLS buffer status.
-- Use the **Filter box** (e.g., `ERROR`, `HLS`, `Bridge`) to narrow down relevant log lines.
-- Tap **`📋 Copy All`** to copy the full diagnostic trace to your device clipboard, ready to paste into a GitHub Issue.
-
-### 2. Error Screen Quick-Access
-- When a video stream fails or disconnects after retry attempts, the error overlay automatically displays a direct **`📋 View Diagnostic Logs`** shortcut.
-- Tapping this button opens the log inspector immediately without losing your current channel selection.
-
-### 3. Direct Log File on Device Storage
-The native Android layer continuously mirrors all debug output to:
-```
-/sdcard/Download/streamsutra_debug.log
-```
-You can access this file using any standard Android file manager (or via USB/MTP) and attach it directly to your bug report or GitHub issue.
-
----
-
-## 📄 License
-
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+- **In-App Terminal:** Open `📋 Logs` in the top navigation bar to filter (`ERROR`, `LibVLC`, `Bridge`, `TheIntroDB`) and copy traces.
+- **Log File on Device:** `/sdcard/Download/streamsutra_debug.log` (mirrored natively by `MainActivity.java`).

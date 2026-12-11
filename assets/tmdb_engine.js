@@ -164,29 +164,50 @@
         /**
          * Get Bollywood / Indian Titles
          */
-        async getBollywood(type = 'movie', page = 1) {
+        async getBollywood(type = 'movie', pageOrOpts = 1) {
+            const opts = (typeof pageOrOpts === 'object' && pageOrOpts) ? pageOrOpts : { page: pageOrOpts };
             return this.discover({
                 type,
                 language: 'hi',
-                sortBy: 'popularity.desc',
-                page
+                genre: opts.genre || '',
+                year: opts.year || '',
+                sortBy: opts.sortBy || 'popularity.desc',
+                page: opts.page || 1
             });
         },
 
         /**
-         * Get Popular Dual Audio & Dubbed Titles (Hollywood Action/Sci-Fi/Adventure in India)
+         * Get Popular Dual Audio & Dubbed Titles (Indian pan-regional & Hollywood dubbed hits)
          */
-        async getDualAudio(type = 'movie', page = 1) {
+        async getDualAudio(type = 'movie', pageOrOpts = 1) {
+            const opts = (typeof pageOrOpts === 'object' && pageOrOpts) ? pageOrOpts : { page: pageOrOpts };
+            const page = opts.page || 1;
+            const sortBy = opts.sortBy || 'popularity.desc';
             const endpoint = (type === 'movie') ? '/discover/movie' : '/discover/tv';
             const params = {
                 page,
-                sort_by: 'popularity.desc',
-                with_original_language: 'en',
-                'vote_count.gte': (type === 'movie') ? 300 : 150,
+                sort_by: sortBy,
+                with_original_language: opts.language || 'en',
+                region: 'IN',
+                'vote_count.gte': (type === 'movie') ? 250 : 120,
                 include_adult: false
             };
-            if (type === 'movie') {
+            if (opts.genre) {
+                params.with_genres = opts.genre;
+            } else if (type === 'movie') {
                 params.with_genres = '28|12|878|14|53'; // Action, Adventure, Sci-Fi, Fantasy, Thriller
+            }
+            if (opts.year) {
+                const yearVal = String(opts.year);
+                if (yearVal.endsWith('s')) {
+                    const startY = parseInt(yearVal, 10);
+                    params[type === 'movie' ? 'primary_release_date.gte' : 'first_air_date.gte'] = `${startY}-01-01`;
+                    params[type === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte'] = `${startY + 9}-12-31`;
+                } else if (yearVal === 'Classics') {
+                    params[type === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte'] = '1999-12-31';
+                } else {
+                    params[type === 'movie' ? 'primary_release_year' : 'first_air_date_year'] = yearVal;
+                }
             }
             const data = await apiFetch(endpoint, params);
             return data && data.results ? data.results.map(item => this.normalizeItem(item, type)) : [];
@@ -195,15 +216,32 @@
         /**
          * Get South Indian Pan-India Blockbusters (Telugu, Tamil, Malayalam, Kannada dubbed)
          */
-        async getSouthIndian(type = 'movie', page = 1) {
+        async getSouthIndian(type = 'movie', pageOrOpts = 1) {
+            const opts = (typeof pageOrOpts === 'object' && pageOrOpts) ? pageOrOpts : { page: pageOrOpts };
+            const page = opts.page || 1;
+            const sortBy = opts.sortBy || 'popularity.desc';
             const endpoint = (type === 'movie') ? '/discover/movie' : '/discover/tv';
             const params = {
                 page,
-                sort_by: 'popularity.desc',
-                with_original_language: 'te|ta|ml|kn',
-                'vote_count.gte': 15,
+                sort_by: sortBy,
+                with_original_language: opts.language || 'te|ta|ml|kn',
+                region: 'IN',
+                'vote_count.gte': sortBy.includes('vote_average') ? 50 : 10,
                 include_adult: false
             };
+            if (opts.genre) params.with_genres = opts.genre;
+            if (opts.year) {
+                const yearVal = String(opts.year);
+                if (yearVal.endsWith('s')) {
+                    const startY = parseInt(yearVal, 10);
+                    params[type === 'movie' ? 'primary_release_date.gte' : 'first_air_date.gte'] = `${startY}-01-01`;
+                    params[type === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte'] = `${startY + 9}-12-31`;
+                } else if (yearVal === 'Classics') {
+                    params[type === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte'] = '1999-12-31';
+                } else {
+                    params[type === 'movie' ? 'primary_release_year' : 'first_air_date_year'] = yearVal;
+                }
+            }
             const data = await apiFetch(endpoint, params);
             return data && data.results ? data.results.map(item => this.normalizeItem(item, type)) : [];
         },
@@ -355,6 +393,7 @@
             base.overview = data.overview || base.overview;
             base.tagline = data.tagline || '';
             base.imdbId = data.external_ids ? data.external_ids.imdb_id : null;
+            base.tvdbId = data.external_ids ? data.external_ids.tvdb_id : null;
 
             if (type === 'movie') {
                 base.duration = data.runtime ? `${Math.floor(data.runtime / 60)}h ${data.runtime % 60}m` : '2h 10m';

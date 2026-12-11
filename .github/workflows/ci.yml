@@ -1,0 +1,65 @@
+name: StreamSutra CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  node-tests:
+    name: Node Unit & E2E Suites
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check build script shell syntax
+        run: bash -n build_apk.sh
+
+      - name: Run unit & integration suite
+        run: node tests/test_stremio_addons.js
+
+      - name: Run 4-tier E2E suite
+        run: node tests/run_e2e_tests.js
+
+  android-apk-build:
+    name: Android Debug APK Build & Verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install pinned Android build-tools 34.0.0
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "build-tools;34.0.0"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_HOME or ANDROID_SDK_ROOT not set}}"
+          BT_DIR="${SDK_ROOT}/build-tools/34.0.0"
+          test -d "$BT_DIR"
+          echo "ANDROID_BUILD_TOOLS_DIR=$BT_DIR" >> "$GITHUB_ENV"
+
+      - name: Build & verify debug-signed APK
+        run: bash build_apk.sh
+
+      - name: Upload debug-signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamsutra-debug-apk
+          path: StreamSutra.apk
+          retention-days: 7

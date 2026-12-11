@@ -12,6 +12,8 @@
 
     const STORAGE_KEY = 'streamsutra_stremio_addons';
     const TORRSERVE_KEY = 'streamsutra_torrserve_url';
+    const TIDB_API_KEY_STORAGE = 'streamsutra_tidb_api_key';
+    const THEINTRODB_API_BASE = 'https://api.theintrodb.org/v4';
     const CINEMETA_MANIFEST_URL = 'https://v3-cinemeta.strem.io/manifest.json';
     const OPEN_CINEMA_MANIFEST_URL = 'builtin://open-cinema/manifest.json';
     const OPENSUBTITLES_V3_BASE_URL = 'https://opensubtitles-v3.strem.io';
@@ -176,6 +178,9 @@
 
     const MAX_MEM_CACHE_ENTRIES = 80;
     const memCache = new Map();
+    const tidbCache = new Map();
+    const TIDB_CACHE_TTL_MS = 30 * 60 * 1000;
+    let tidbRateLimitUntil = 0;
     const activeSubBlobUrls = new Set();
 
     function setMemCache(key, val) {
@@ -540,18 +545,69 @@
         return `/catalog/${encodeURIComponent(type)}/${encodeURIComponent(catalogId)}.json`;
     }
 
+    function normalizeCountryText(rawCountry) {
+        if (Array.isArray(rawCountry)) return rawCountry.filter(Boolean).join(', ');
+        return rawCountry ? String(rawCountry).trim() : '';
+    }
+
+    function extractPopularityScore(meta) {
+        if (!meta || typeof meta !== 'object') return 0;
+        if (typeof meta.popularity === 'number' && Number.isFinite(meta.popularity)) {
+            return meta.popularity;
+        }
+        if (meta.popularities && typeof meta.popularities === 'object') {
+            let best = 0;
+            for (const v of Object.values(meta.popularities)) {
+                const n = Number(v);
+                if (Number.isFinite(n) && n > best) best = n;
+            }
+            return best;
+        }
+        return 0;
+    }
+
+    function mapGenreToCinemeta(genreName) {
+        const clean = String(genreName || '').replace(/^[^A-Za-z]+/, '').trim();
+        if (!clean) return '';
+        const aliasMap = {
+            'Action & Adventure': 'Action',
+            'Sci-Fi & Fantasy': 'Sci-Fi',
+            'War & Politics': 'War'
+        };
+        return aliasMap[clean] || clean;
+    }
+
+    function matchesYearFilter(itemYearRaw, yearFilter) {
+        if (!yearFilter) return true;
+        const y = parseInt(itemYearRaw, 10);
+        if (!Number.isFinite(y) || y <= 0) return false;
+        if (yearFilter === 'Classics') return y < 2000;
+        if (/^\d{4}s$/.test(yearFilter)) {
+            const start = parseInt(yearFilter, 10);
+            return y >= start && y <= start + 9;
+        }
+        return String(y) === String(yearFilter);
+    }
+
     function normalizeMetaPreview(meta, addon) {
         if (!meta || !meta.id) return null;
         const genres = Array.isArray(meta.genres)
             ? meta.genres
             : (Array.isArray(meta.genre) ? meta.genre : []);
         const type = meta.type === 'series' ? 'series' : 'movie';
-        const year = extractYear(meta.releaseInfo || meta.year);
+        const releaseInfo = String(meta.releaseInfo || meta.year || '');
+        const year = extractYear(releaseInfo);
+        const country = normalizeCountryText(meta.country);
+        const popularity = extractPopularityScore(meta);
+        const rawId = String(meta.id);
+        const prefixedTmdb = rawId.match(/^tmdb:(\d+)$/i);
+        const prefixedTvdb = rawId.match(/^tvdb:(\d+)$/i);
         return {
             id: meta.id,
             stremioId: meta.id,
-            imdbId: meta.imdb_id || (/^tt\d+/i.test(meta.id) ? meta.id : null),
-            tmdbId: null,
+            imdbId: meta.imdb_id || (/^tt\d+/i.test(rawId) ? rawId : null),
+            tmdbId: meta.moviedb_id || meta.tmdb_id || (prefixedTmdb ? prefixedTmdb[1] : null),
+            tvdbId: meta.tvdb_id || (prefixedTvdb ? prefixedTvdb[1] : null),
             addonId: addon ? addon.id : '',
             addonName: addon ? addon.name : 'Stremio',
             title: meta.name || meta.title || 'Untitled',
@@ -560,6 +616,9 @@
             backdrop: meta.background || meta.poster || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1920&h=1080&q=80',
             rating: meta.imdbRating ? String(meta.imdbRating) : '7.5',
             year,
+            releaseInfo,
+            country,
+            popularity,
             genre: genres.length > 0 ? genres : [type === 'series' ? 'TV Series' : 'Movie'],
             overview: meta.description || meta.overview || ''
         };
@@ -967,6 +1026,212 @@
             return merged;
         },
 
+        mapGenreToCinemeta,
+
+        matchesYearFilter,
+
+        sortDiscoveryItems(items, sortBy = 'popularity.desc') {
+            const list = Array.isArray(items) ? items.slice() : [];
+            if (sortBy === 'vote_average.desc') {
+                list.sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0) || (b.popularity || 0) - (a.popularity || 0));
+            } else if (sortBy === 'primary_release_date.desc' || sortBy === 'first_air_date.desc') {
+                list.sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0) || (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
+            } else {
+                list.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+            }
+            return list;
+        },
+
+        async discoverCatalogs({
+            type = 'movie',
+            quickType = '',
+            genreName = '',
+            language = '',
+            year = '',
+            sortBy = 'popularity.desc'
+        } = {}) {
+            const catalogs = this.getCatalogs(type);
+            if (catalogs.length === 0) return { items: [], sourceLabel: 'No Catalogs', usedAddonCatalog: false };
+
+            const mappedGenre = mapGenreToCinemeta(genreName);
+            const curYear = new Date().getFullYear();
+            const langProfile = {
+                hi: { label: 'Hindi / Bollywood', seeds: ['hindi', 'bollywood', 'mumbai'], countryRe: /\bindia\b/i, textRe: /\b(hindi|bollywood|mumbai|delhi|punjabi)\b/i },
+                south: { label: 'South Indian', seeds: ['telugu', 'tamil', 'malayalam', 'kannada'], countryRe: /\bindia\b/i, textRe: /\b(telugu|tamil|malayalam|kannada|hyderabad|chennai|kerala|tollywood|kollywood|south)\b/i },
+                te: { label: 'Telugu', seeds: ['telugu', 'hyderabad'], countryRe: /\bindia\b/i, textRe: /\btelugu\b/i },
+                ta: { label: 'Tamil', seeds: ['tamil', 'chennai'], countryRe: /\bindia\b/i, textRe: /\btamil\b/i },
+                ml: { label: 'Malayalam', seeds: ['malayalam', 'kerala'], countryRe: /\bindia\b/i, textRe: /\bmalayalam\b/i },
+                kn: { label: 'Kannada', seeds: ['kannada', 'bengaluru'], countryRe: /\bindia\b/i, textRe: /\bkannada\b/i },
+                bn: { label: 'Bengali', seeds: ['bengali', 'kolkata'], countryRe: /\b(india|bangladesh)\b/i, textRe: /\bbengali\b/i },
+                ko: { label: 'Korean', seeds: ['korean', 'seoul'], countryRe: /\b(korea|south korea)\b/i, textRe: /\b(korean|korea|seoul)\b/i },
+                ja: { label: 'Japanese', seeds: mappedGenre.toLowerCase() === 'animation' ? ['anime', 'japanese'] : ['japanese', 'tokyo'], countryRe: /\bjapan\b/i, textRe: /\b(anime|japanese|japan|tokyo)\b/i },
+                en: { label: 'English', seeds: [], countryRe: /\b(usa|united states|uk|united kingdom|canada|australia)\b/i, textRe: null }
+            };
+
+            const customAddonMatch = (() => {
+                const customCats = catalogs.filter(c => !c.isBuiltin);
+                if (customCats.length === 0) return null;
+                const findByRe = (re) => customCats.find(c => re.test(`${c.name} ${c.id}`));
+                if (quickType === 'bollywood' || language === 'hi') return findByRe(/bollywood|hindi/i);
+                if (quickType === 'south' || ['te', 'ta', 'ml', 'kn'].includes(language)) return findByRe(/south|telugu|tamil|malayalam|kannada|indian/i);
+                if (quickType === 'dual') return findByRe(/dual|dubbed|multi/i);
+                if (language === 'ko') return findByRe(/korean|k-drama|kdrama/i);
+                if (language === 'ja' && mappedGenre.toLowerCase() === 'animation') return findByRe(/anime/i);
+                if (quickType === 'trending') return findByRe(/trend/i);
+                return null;
+            })();
+
+            const dedupePush = (target, seen, list) => {
+                for (const it of (list || [])) {
+                    if (!it || !it.id) continue;
+                    const key = `${it.type}:${it.id}`;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    target.push(it);
+                }
+            };
+
+            let pool = [];
+            const seen = new Set();
+            let usedAddonCatalog = false;
+            let sourceLabel = 'Cinemeta';
+
+            if (customAddonMatch) {
+                const extra = {};
+                if (mappedGenre) extra.genre = mappedGenre;
+                const items = await this.fetchCatalog(customAddonMatch.addonId, type, customAddonMatch.id, extra);
+                dedupePush(pool, seen, items);
+                if (pool.length > 0) {
+                    usedAddonCatalog = true;
+                    sourceLabel = customAddonMatch.addonName || customAddonMatch.name;
+                }
+            }
+
+            const topCat = catalogs.find(c => c.id === 'top') || catalogs[0];
+            const ratingCat = catalogs.find(c => c.id === 'imdbRating') || topCat;
+            const yearCat = catalogs.find(c => c.id === 'year') || topCat;
+
+            if (pool.length === 0) {
+                const effRegionKey = (quickType === 'south' && !language) ? 'south' : ((quickType === 'bollywood' && !language) ? 'hi' : language);
+
+                if (quickType === 'dual') {
+                    // Merge high-popularity action/sci-fi/thriller & Indian pan-India hits (Cinemeta multi-query + catalog scan)
+                    const extraBase = mappedGenre ? { genre: mappedGenre } : { genre: 'Action' };
+                    const [actionTop, sciFiTop, searchHindi, searchDual] = await Promise.allSettled([
+                        topCat ? this.fetchCatalog(topCat.addonId, type, topCat.id, extraBase) : Promise.resolve([]),
+                        topCat && !mappedGenre ? this.fetchCatalog(topCat.addonId, type, topCat.id, { genre: 'Sci-Fi' }) : Promise.resolve([]),
+                        this.searchCatalogs('hindi', type),
+                        this.searchCatalogs('dubbed', type)
+                    ]);
+                    if (searchDual.status === 'fulfilled') dedupePush(pool, seen, searchDual.value);
+                    if (searchHindi.status === 'fulfilled') dedupePush(pool, seen, searchHindi.value);
+                    if (actionTop.status === 'fulfilled') dedupePush(pool, seen, actionTop.value);
+                    if (sciFiTop.status === 'fulfilled') dedupePush(pool, seen, sciFiTop.value);
+                    sourceLabel = 'Cinemeta + Dual-Audio Match';
+                } else if (effRegionKey && langProfile[effRegionKey]) {
+                    const prof = langProfile[effRegionKey];
+                    const searches = prof.seeds.map(seed => this.searchCatalogs(seed, type));
+                    const catFetches = [];
+                    if (topCat) {
+                        const topExtra = {};
+                        if (mappedGenre) topExtra.genre = mappedGenre;
+                        catFetches.push(this.fetchCatalog(topCat.addonId, type, topCat.id, topExtra));
+                        catFetches.push(this.fetchCatalog(topCat.addonId, type, topCat.id, { ...topExtra, skip: 48 }));
+                    }
+                    if (yearCat && year && /^\d{4}$/.test(year)) {
+                        catFetches.push(this.fetchCatalog(yearCat.addonId, type, yearCat.id, { genre: year }));
+                    }
+                    const settled = await Promise.allSettled([...searches, ...catFetches]);
+                    const rawMerged = [];
+                    const rawSeen = new Set();
+                    for (const res of settled) {
+                        if (res.status === 'fulfilled') dedupePush(rawMerged, rawSeen, res.value);
+                    }
+                    const isIndiaProfile = effRegionKey === 'hi' || effRegionKey === 'south' || ['te', 'ta', 'ml', 'kn'].includes(effRegionKey);
+                    const matched = rawMerged.filter(it => {
+                        const cStr = String(it.country || '');
+                        const blob = `${it.title || ''} ${it.overview || ''}`;
+                        if (effRegionKey === 'en') {
+                            return prof.countryRe.test(cStr);
+                        }
+                        if (cStr && prof.countryRe.test(cStr)) {
+                            if (effRegionKey === 'south') {
+                                return prof.textRe.test(blob) || /baahubali|pushpa|kgf|rrr|kalki|salaar|kantara|vikram|jailer|leo|drishyam/i.test(it.title || '');
+                            }
+                            return true;
+                        }
+                        return Boolean(prof.textRe && prof.textRe.test(blob) && (!cStr || isIndiaProfile ? true : prof.countryRe.test(cStr)));
+                    });
+                    dedupePush(pool, seen, matched);
+                    sourceLabel = `Cinemeta (${prof.label})`;
+                } else if (quickType === 'latest' || year) {
+                    const targetYears = [];
+                    if (/^\d{4}$/.test(year)) {
+                        targetYears.push(year);
+                    } else if (quickType === 'latest') {
+                        targetYears.push(String(curYear), String(curYear - 1));
+                    } else if (/^\d{4}s$/.test(year)) {
+                        const baseY = parseInt(year, 10);
+                        targetYears.push(String(Math.min(curYear, baseY + 5)), String(baseY + 2), String(baseY));
+                    }
+                    const fetches = targetYears
+                        .filter(() => Boolean(yearCat))
+                        .map(y => this.fetchCatalog(yearCat.addonId, type, yearCat.id, { genre: y }));
+                    if (year === 'Classics' && ratingCat) {
+                        fetches.push(this.fetchCatalog(ratingCat.addonId, type, ratingCat.id, mappedGenre ? { genre: mappedGenre } : {}));
+                        fetches.push(this.fetchCatalog(ratingCat.addonId, type, ratingCat.id, mappedGenre ? { genre: mappedGenre, skip: 48 } : { skip: 48 }));
+                    } else if (topCat && (mappedGenre || /^\d{4}s$/.test(year))) {
+                        fetches.push(this.fetchCatalog(topCat.addonId, type, topCat.id, mappedGenre ? { genre: mappedGenre } : {}));
+                    }
+                    const settled = await Promise.allSettled(fetches);
+                    for (const res of settled) {
+                        if (res.status === 'fulfilled') dedupePush(pool, seen, res.value);
+                    }
+                    sourceLabel = 'Cinemeta New / Year';
+                } else if (quickType === 'top_rated') {
+                    const extra = mappedGenre ? { genre: mappedGenre } : {};
+                    if (ratingCat) {
+                        dedupePush(pool, seen, await this.fetchCatalog(ratingCat.addonId, type, ratingCat.id, extra));
+                    }
+                    sourceLabel = ratingCat ? ratingCat.name : 'Featured';
+                } else {
+                    const targetCat = (sortBy === 'vote_average.desc' && ratingCat) ? ratingCat : topCat;
+                    const extra = mappedGenre ? { genre: mappedGenre } : {};
+                    if (targetCat) {
+                        dedupePush(pool, seen, await this.fetchCatalog(targetCat.addonId, type, targetCat.id, extra));
+                    }
+                    sourceLabel = targetCat ? targetCat.name : 'Popular';
+                }
+            }
+
+            // Apply consistent client-side genre & year filters across all sources
+            let filtered = pool.filter(it => {
+                if (mappedGenre) {
+                    const genres = Array.isArray(it.genre) ? it.genre : [];
+                    const hasGenre = genres.some(g => String(g).toLowerCase().includes(mappedGenre.toLowerCase()));
+                    if (!hasGenre) return false;
+                }
+                if (year && !matchesYearFilter(it.year, year)) {
+                    return false;
+                }
+                return true;
+            });
+
+            // Only re-sort explicitly when user asked for non-default sort OR merging multiple queries
+            const effectiveSort = (quickType === 'top_rated' && sortBy === 'popularity.desc') ? 'vote_average.desc'
+                : ((quickType === 'latest' && sortBy === 'popularity.desc') ? (type === 'series' ? 'first_air_date.desc' : 'primary_release_date.desc') : sortBy);
+
+            if (effectiveSort !== 'popularity.desc' || filtered.some(it => (it.popularity || 0) > 0)) {
+                filtered = this.sortDiscoveryItems(filtered, effectiveSort);
+            }
+
+            return {
+                items: filtered,
+                sourceLabel,
+                usedAddonCatalog
+            };
+        },
+
         async fetchMeta(type, id) {
             if (!id) return null;
             const addons = this.getAddons().filter(a => addonSupports(a, 'meta', type, id));
@@ -1199,6 +1464,408 @@
             } catch (e) {
                 return url;
             }
+        },
+
+        _normalizeStreamIdentityUrl(rawUrl) {
+            const trimmed = String(rawUrl || '').trim();
+            if (!trimmed) return '';
+            try {
+                const u = new URL(trimmed);
+                const inner = u.searchParams.get('url');
+                if (inner && /^https?:\/\//i.test(inner)) {
+                    const iu = new URL(inner);
+                    return `${iu.origin}${iu.pathname}`.toLowerCase();
+                }
+                for (const key of ['__ua', '__ref', '__hdrs', '__proxy']) {
+                    u.searchParams.delete(key);
+                }
+                return u.toString().toLowerCase();
+            } catch (e) {
+                return trimmed
+                    .replace(/([?&])__(ua|ref|proxy|hdrs)=[^&]*&?/gi, '$1')
+                    .replace(/[?&]+$/, '')
+                    .toLowerCase();
+            }
+        },
+
+        _extractStreamHost(rawUrl) {
+            const trimmed = String(rawUrl || '').trim();
+            if (!trimmed) return '';
+            try {
+                const u = new URL(trimmed);
+                const inner = u.searchParams.get('url');
+                if (inner && /^https?:\/\//i.test(inner)) {
+                    return new URL(inner).hostname.toLowerCase();
+                }
+                return (u.hostname || '').toLowerCase();
+            } catch (e) {
+                return '';
+            }
+        },
+
+        _buildReleaseHint(stream) {
+            if (!stream || typeof stream !== 'object') return '';
+            const raw = String(stream.filename || stream.name || stream.label || '').toLowerCase();
+            return raw
+                .replace(/s\d{1,2}[\s._-]*e\d{1,3}/gi, ' ')
+                .replace(/\b(?:ep|episode)[\s._-]*\d{1,3}\b/gi, ' ')
+                .replace(/\.(mkv|mp4|avi|mov|webm|m3u8|txt)\b/gi, ' ')
+                .replace(/[^a-z0-9]+/g, ' ')
+                .trim();
+        },
+
+        _extractEpisodeTag(stream) {
+            if (!stream || typeof stream !== 'object') return null;
+            const hay = `${stream.filename || ''} ${stream.name || ''} ${stream.description || ''} ${stream.url || ''}`;
+            const seMatch = hay.match(/s0*(\d{1,2})[\s._-]*e0*(\d{1,3})\b/i);
+            if (seMatch) {
+                return { season: parseInt(seMatch[1], 10), episode: parseInt(seMatch[2], 10) };
+            }
+            const epMatch = hay.match(/\b(?:ep|episode)[\s._-]*0*(\d{1,3})\b/i);
+            if (epMatch) {
+                return { season: null, episode: parseInt(epMatch[1], 10) };
+            }
+            return null;
+        },
+
+        extractSourceSignature(stream) {
+            if (!stream || typeof stream !== 'object') return null;
+            const rawUrl = String(stream.url || stream.playbackUrl || stream.embedUrl || '');
+            return {
+                addonId: String(stream.addonId || ''),
+                addonName: String(stream.addonName || ''),
+                bingeGroup: String(stream.bingeGroup || ''),
+                streamType: String(stream.streamType || 'direct'),
+                provider: String(stream.provider || ''),
+                quality: String(stream.quality || ''),
+                hdrTags: Array.isArray(stream.hdrTags) ? stream.hdrTags.slice() : [],
+                audioBadge: String(stream.audioBadge || ''),
+                isDualAudio: Boolean(stream.isDualAudio),
+                isMultiAudio: Boolean(stream.isMultiAudio),
+                isHindi: Boolean(stream.isHindi),
+                label: String(stream.label || ''),
+                name: String(stream.name || ''),
+                cleanUrl: this._normalizeStreamIdentityUrl(rawUrl),
+                urlHost: this._extractStreamHost(rawUrl),
+                releaseHint: this._buildReleaseHint(stream)
+            };
+        },
+
+        selectBestMatchingStream(resolved, preferredSource, options = {}) {
+            if (!resolved || !preferredSource) return null;
+            const torrServeConfigured = Boolean(options.torrServeConfigured);
+            const directList = Array.isArray(resolved.directStreams)
+                ? resolved.directStreams.filter(s => s && s.streamType !== 'external' && (s.playbackUrl || s.embedUrl || s.url))
+                : [];
+            const torrentList = (torrServeConfigured && Array.isArray(resolved.torrentStreams))
+                ? resolved.torrentStreams.filter(s => s && s.infoHash)
+                : [];
+
+            const candidates = [...directList, ...torrentList];
+            if (candidates.length === 0) return null;
+
+            const norm = (v) => String(v || '').trim().toLowerCase();
+            const prefBinge = norm(preferredSource.bingeGroup);
+            const prefAddonId = norm(preferredSource.addonId);
+            const prefAddonName = norm(preferredSource.addonName);
+            const prefType = norm(preferredSource.streamType || 'direct');
+            const prefQuality = norm(preferredSource.quality);
+            const prefProvider = norm(preferredSource.provider);
+            const prefHost = norm(preferredSource.urlHost);
+            const prefCleanUrl = norm(preferredSource.cleanUrl);
+            const prefRelease = norm(preferredSource.releaseHint);
+            const prevEpisodeCleanUrl = norm(options.previousStreamUrl ? this._normalizeStreamIdentityUrl(options.previousStreamUrl) : '');
+            const targetSeason = typeof options.season === 'number' ? options.season : null;
+            const targetEpisode = typeof options.episode === 'number' ? options.episode : null;
+            const prefHdr = new Set((preferredSource.hdrTags || []).map(norm).filter(Boolean));
+
+            let bestStream = null;
+            let bestScore = -1;
+
+            for (const c of candidates) {
+                let score = 0;
+                const cBinge = norm(c.bingeGroup);
+                const cAddonId = norm(c.addonId);
+                const cAddonName = norm(c.addonName);
+                const cType = norm(c.streamType || 'direct');
+                const cQuality = norm(c.quality);
+                const cProvider = norm(c.provider);
+                const cRawUrl = c.url || c.playbackUrl || c.embedUrl || '';
+                const cCleanUrl = this._normalizeStreamIdentityUrl(cRawUrl);
+                const cHost = this._extractStreamHost(cRawUrl);
+                const cRelease = this._buildReleaseHint(c);
+
+                // Never replay the previous episode's identical file URL when transitioning episodes
+                if (prevEpisodeCleanUrl && cCleanUrl && cCleanUrl === prevEpisodeCleanUrl) {
+                    score -= 2000;
+                } else if (!prevEpisodeCleanUrl && prefCleanUrl && cCleanUrl && cCleanUrl === prefCleanUrl) {
+                    // Exact URL match on Continue Watching / Resume is strongly preferred
+                    score += 600;
+                }
+
+                // Episode tag affinity & mismatch protection
+                if (targetEpisode !== null) {
+                    const epTag = this._extractEpisodeTag(c);
+                    if (epTag) {
+                        const sameEp = epTag.episode === targetEpisode && (epTag.season === null || targetSeason === null || epTag.season === targetSeason);
+                        score += sameEp ? 450 : -1200;
+                    }
+                }
+
+                if (prefBinge && cBinge && prefBinge === cBinge) score += 1000;
+                if (prefAddonId && cAddonId && prefAddonId === cAddonId) score += 500;
+                else if (prefAddonName && cAddonName && prefAddonName === cAddonName) score += 450;
+
+                if (prefType && cType === prefType) score += 250;
+                if (prefHost && cHost && prefHost === cHost) score += 180;
+                if (prefQuality && cQuality && prefQuality === cQuality) score += 120;
+                if (prefProvider && cProvider && prefProvider === cProvider) score += 80;
+                if (prefRelease && cRelease && prefRelease === cRelease) score += 100;
+                if (preferredSource.isDualAudio && c.isDualAudio) score += 40;
+                if (preferredSource.isMultiAudio && c.isMultiAudio) score += 30;
+                if (preferredSource.isHindi && c.isHindi) score += 40;
+                if (prefHdr.size > 0 && Array.isArray(c.hdrTags)) {
+                    for (const tag of c.hdrTags) {
+                        if (prefHdr.has(norm(tag))) score += 20;
+                    }
+                }
+                if (cType === 'torrent' && c.seeds > 0) {
+                    score += Math.min(20, Math.floor(c.seeds / 10));
+                }
+
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestStream = c;
+                }
+            }
+
+            const minThreshold = 500;
+            if (!bestStream || bestScore < minThreshold) return null;
+            return {
+                stream: bestStream,
+                score: bestScore,
+                streams: (bestStream.streamType === 'torrent') ? torrentList : directList
+            };
+        },
+
+        // -------------------------------------------------------------
+        // TheIntroDB v4 Integration (Intro, Recap, Preview & Credits)
+        // -------------------------------------------------------------
+        getTidbApiKey() {
+            try {
+                return String(localStorage.getItem(TIDB_API_KEY_STORAGE) || '').trim();
+            } catch (e) {
+                return '';
+            }
+        },
+
+        setTidbApiKey(key) {
+            try {
+                const clean = String(key || '').trim();
+                if (clean) {
+                    localStorage.setItem(TIDB_API_KEY_STORAGE, clean);
+                } else {
+                    localStorage.removeItem(TIDB_API_KEY_STORAGE);
+                }
+                return true;
+            } catch (e) {
+                return false;
+            }
+        },
+
+        collectTidbIdentities({ stremioId, imdbId, tmdbId, tvdbId } = {}) {
+            const identities = [];
+            const seen = new Set();
+            const normalize = (pinnedParam, rawVal) => {
+                const raw = String(rawVal == null ? '' : rawVal).trim();
+                if (!raw) return null;
+                const prefixed = raw.match(/^([A-Za-z]+):(.+)$/);
+                const prefix = prefixed ? prefixed[1].toLowerCase() : null;
+                const provider = (prefix === 'series' || prefix === 'movie') ? null : prefix;
+                const rest = (prefixed ? prefixed[2] : raw).trim();
+                if (!rest) return null;
+                if (provider === 'imdb' || (!provider && (pinnedParam === 'imdb_id' || /^tt\d+/i.test(rest)))) {
+                    const m = rest.match(/tt\d+/i);
+                    return m ? { param: 'imdb_id', value: m[0] } : null;
+                }
+                if (provider === 'tvdb' || (!provider && pinnedParam === 'tvdb_id')) {
+                    return /^\d+$/.test(rest) ? { param: 'tvdb_id', value: rest } : null;
+                }
+                if (provider === 'tmdb' || (!provider && pinnedParam === 'tmdb_id')) {
+                    return /^\d+$/.test(rest) ? { param: 'tmdb_id', value: rest } : null;
+                }
+                if (!provider && /^\d+$/.test(rest)) {
+                    return { param: 'tmdb_id', value: rest };
+                }
+                return null;
+            };
+            const push = (pinnedParam, rawVal) => {
+                const ident = normalize(pinnedParam, rawVal);
+                if (!ident) return;
+                const key = `${ident.param}:${ident.value}`;
+                if (seen.has(key)) return;
+                seen.add(key);
+                identities.push(ident);
+            };
+            push('imdb_id', imdbId);
+            push(null, stremioId);
+            push('tvdb_id', tvdbId);
+            push('tmdb_id', tmdbId);
+            return identities;
+        },
+
+        parseTidbSegments(json) {
+            if (!json || typeof json !== 'object') return [];
+            const kindLabels = {
+                recap: 'Recap',
+                intro: 'Intro',
+                preview: 'Preview',
+                credits: 'Credits'
+            };
+            const out = [];
+            for (const kind of ['recap', 'intro', 'preview', 'credits']) {
+                const list = Array.isArray(json[kind]) ? json[kind] : [];
+                list.forEach((seg, idx) => {
+                    if (!seg || typeof seg !== 'object') return;
+                    const startMs = seg.start_ms == null ? 0 : Number(seg.start_ms);
+                    const endMs = seg.end_ms == null ? null : Number(seg.end_ms);
+                    if (!Number.isFinite(startMs) || startMs < 0) return;
+                    if (endMs !== null && (!Number.isFinite(endMs) || (startMs <= 0 && endMs <= 0))) return;
+                    if (endMs !== null && endMs <= startMs) return;
+                    const startSec = startMs / 1000;
+                    const endSec = endMs === null ? null : (endMs / 1000);
+                    out.push({
+                        key: `tidb:${kind}:${idx}:${Math.round(startSec)}`,
+                        name: kindLabels[kind] || kind,
+                        kind,
+                        startSec,
+                        endSec,
+                        source: 'theintrodb'
+                    });
+                });
+            }
+            return out.sort((a, b) => a.startSec - b.startSec);
+        },
+
+        async _fetchTidbJson(url) {
+            if (Date.now() < tidbRateLimitUntil) {
+                return { status: 429, stop: true, data: null };
+            }
+            const headers = {};
+            const apiKey = this.getTidbApiKey();
+            if (apiKey) {
+                headers.Authorization = `Bearer ${apiKey}`;
+            }
+
+            if (typeof fetch === 'function') {
+                try {
+                    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                    const timer = controller ? setTimeout(() => controller.abort(), 7000) : null;
+                    const fetchOpts = apiKey ? { headers } : {};
+                    if (controller) fetchOpts.signal = controller.signal;
+                    const res = await fetch(url, fetchOpts);
+                    if (timer) clearTimeout(timer);
+
+                    if (res.status === 204 || res.status === 404) {
+                        return { status: res.status, stop: false, data: null };
+                    }
+                    if (res.status === 429) {
+                        const body = await res.json().catch(() => null);
+                        const retryRaw = (res.headers && typeof res.headers.get === 'function' && (res.headers.get('Retry-After') || res.headers.get('X-UsageLimit-Reset')))
+                            || (body && body.retry_after_seconds);
+                        const retrySec = Number(retryRaw);
+                        const waitMs = (Number.isFinite(retrySec) && retrySec > 0)
+                            ? Math.min(15 * 60 * 1000, Math.max(5000, retrySec * 1000))
+                            : 60000;
+                        tidbRateLimitUntil = Date.now() + waitMs;
+                        return { status: 429, stop: true, data: null };
+                    }
+                    if (res.status >= 500) {
+                        return { status: res.status, stop: true, data: null };
+                    }
+                    if (res.ok) {
+                        const data = await res.json().catch(() => null);
+                        return { status: res.status, stop: false, data };
+                    }
+                    return { status: res.status, stop: false, data: null };
+                } catch (err) {
+                    // Fall through to native AndroidBridge fallback on CORS/network failure
+                }
+            }
+
+            if (typeof window !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithHeaders === 'function') {
+                const txt = window.AndroidBridge.fetchUrlWithHeaders(url, null, null);
+                const status = typeof window.AndroidBridge.getLastFetchHttpStatus === 'function'
+                    ? window.AndroidBridge.getLastFetchHttpStatus()
+                    : (txt && txt.trim() ? 200 : 0);
+                if (status === 204 || status === 404) {
+                    return { status, stop: false, data: null };
+                }
+                if (status === 429) {
+                    tidbRateLimitUntil = Date.now() + 60000;
+                    return { status: 429, stop: true, data: null };
+                }
+                if (status >= 500 || status <= 0) {
+                    return { status, stop: true, data: null };
+                }
+                if (txt && txt.trim()) {
+                    try {
+                        return { status: 200, stop: false, data: JSON.parse(txt) };
+                    } catch (e) {}
+                }
+            }
+
+            return { status: 0, stop: true, data: null };
+        },
+
+        async fetchIntroDbSegments({ type = 'movie', stremioId, imdbId, tmdbId, tvdbId, season, episode, durationMs } = {}) {
+            const identities = this.collectTidbIdentities({ stremioId, imdbId, tmdbId, tvdbId });
+            if (identities.length === 0) return [];
+
+            const isSeries = type === 'series' && season != null && episode != null;
+            const cacheSuffix = isSeries ? `:S${season}E${episode}` : ':movie';
+
+            for (const ident of identities) {
+                const cacheKey = `${ident.param}=${ident.value}${cacheSuffix}`;
+                const cached = tidbCache.get(cacheKey);
+                if (cached && (Date.now() - cached.ts) < TIDB_CACHE_TTL_MS) {
+                    if (cached.segments.length > 0 || ident === identities[identities.length - 1]) {
+                        return cached.segments;
+                    }
+                    continue;
+                }
+
+                const qp = new URLSearchParams();
+                qp.set(ident.param, ident.value);
+                if (isSeries) {
+                    qp.set('season', String(season));
+                    qp.set('episode', String(episode));
+                }
+                if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0) {
+                    qp.set('duration_ms', String(Math.round(durationMs)));
+                }
+
+                const url = `${THEINTRODB_API_BASE}/media?${qp.toString()}`;
+                const res = await this._fetchTidbJson(url);
+                if (res.data) {
+                    const segments = this.parseTidbSegments(res.data);
+                    tidbCache.set(cacheKey, { ts: Date.now(), segments });
+                    if (segments.length > 0) {
+                        console.info(`[TheIntroDB] Loaded ${segments.length} skip segment(s) via ${ident.param}=${ident.value}${cacheSuffix}`);
+                        return segments;
+                    }
+                    console.info(`[TheIntroDB] Empty segment payload via ${ident.param}=${ident.value}${cacheSuffix}`);
+                } else if (res.status === 204 || res.status === 404) {
+                    tidbCache.set(cacheKey, { ts: Date.now(), segments: [] });
+                    console.info(`[TheIntroDB] No submissions (${res.status}) for ${ident.param}=${ident.value}${cacheSuffix}`);
+                } else if (res.status === 429) {
+                    console.warn(`[TheIntroDB] Rate-limited (429) for ${ident.param}=${ident.value}${cacheSuffix}`);
+                }
+                if (res.stop) {
+                    return [];
+                }
+            }
+            return [];
         }
     };
 

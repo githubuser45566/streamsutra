@@ -451,13 +451,14 @@ test('11. MainActivity.java implements ONC memory firewall, setKeepScreenOn, Lib
     assert.ok(javaSrc.includes('Blocked fetchUrlWithHeaders with disallowed scheme'));
 });
 
-test('12. Zero-Overdraw HUD toggles hud-zero-overdraw, skips background clock ticks, and trims memory caches', () => {
+test('12. Zero-Overdraw HUD toggles hud-zero-overdraw, removes legacy TV clock chrome, and trims memory caches', () => {
     const fs = require('node:fs');
     const vm = require('node:vm');
     const html = fs.readFileSync(require('node:path').resolve(__dirname, '../assets/index.html'), 'utf8');
     assert.ok(html.includes('body.hud-zero-overdraw .floating-exit-fs-btn'));
     assert.ok(html.includes('backdrop-filter: none !important'));
     assert.ok(html.includes('animation-play-state: paused !important'));
+    assert.ok(!html.includes('id="toggleTvModeBtn"') && !html.includes('id="tvClock"'), 'TV mode button and clock removed');
 
     const classes = new Set();
     const fsHudClasses = new Set(['active']);
@@ -469,7 +470,6 @@ test('12. Zero-Overdraw HUD toggles hud-zero-overdraw, skips background clock ti
                     toggle: (c, force) => force ? classes.add(c) : classes.delete(c)
                 }
             },
-            getElementById: (id) => id === 'tvClock' ? { textContent: 'OLD' } : null,
             querySelector: () => null
         },
         fsHud: {
@@ -492,23 +492,16 @@ test('12. Zero-Overdraw HUD toggles hud-zero-overdraw, skips background clock ti
         clearTimeout
     };
     const zeroMatch = html.match(/let isHudZeroOverdraw = false;[\s\S]*?function hideHUD\(\) \{[\s\S]*?\}/);
-    const clockMatch = html.match(/function updateTvClock\(\) \{[\s\S]*?clockEl\.textContent = `\$\{hours\}:\$\{mins\} \$\{ampm\}`;\n\s*\}/);
     const trimMatch = html.match(/window\.onAndroidTrimMemory = function\(level\) \{[\s\S]*?\n\s*\};/);
-    assert.ok(zeroMatch && clockMatch && trimMatch);
+    assert.ok(zeroMatch && trimMatch);
     vm.createContext(sandbox);
-    vm.runInContext(zeroMatch[0] + '\n' + clockMatch[0] + '\n' + trimMatch[0], sandbox);
+    vm.runInContext(zeroMatch[0] + '\n' + trimMatch[0], sandbox);
 
     sandbox.hideHUD();
     assert.ok(classes.has('hud-zero-overdraw'), 'hideHUD while playing activates zero-overdraw mode');
-    const clockEl = { textContent: 'OLD' };
-    sandbox.document.getElementById = () => clockEl;
-    sandbox.updateTvClock();
-    assert.strictEqual(clockEl.textContent, 'OLD', 'tvClock updates pause during zero-overdraw');
 
     sandbox.showHUD();
     assert.ok(!classes.has('hud-zero-overdraw'), 'showHUD restores normal HUD mode');
-    sandbox.updateTvClock();
-    assert.notStrictEqual(clockEl.textContent, 'OLD', 'tvClock resumes when HUD shown');
 
     sandbox.window.onAndroidTrimMemory(10);
     assert.strictEqual(sandbox.hls.config.backBufferLength, 10);
@@ -718,9 +711,14 @@ test('16. Mixed idPrefixes, legacy numeric stremioId guard, empty stream no-cach
 
 test('17. M3U url-tvg/tvg-chno/rtsp/language fix, XMLTV timezone offset parsing & O(1) tvgId EPG index, and MainActivity reliability', () => {
     const fs = require('node:fs');
+    const path = require('node:path');
     const vm = require('node:vm');
-    const html = fs.readFileSync(require('node:path').resolve(__dirname, '../assets/index.html'), 'utf8');
-    const javaSrc = fs.readFileSync(require('node:path').resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const javaSrc = [
+        fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8'),
+        fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/EpgParser.java'), 'utf8'),
+        fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/HttpProxyHelper.java'), 'utf8')
+    ].join('\n');
 
     const parseM3uMatch = html.match(/function parseM3U\(content\) \{[\s\S]*?\n\s{8}function getCategoryEmoji/);
     const epgMatch = html.match(/function parseXmltvTimestampSec\(str\) \{[\s\S]*?\n\s{8}async function loadRemoteXMLTV/);
@@ -776,7 +774,8 @@ test('17. M3U url-tvg/tvg-chno/rtsp/language fix, XMLTV timezone offset parsing 
 test('18. Tab switching hides #paneLive full-screen, modals stay above top bar & unpaused by zero-overdraw, and APKs stay in StreamSutra folder', () => {
     const fs = require('node:fs');
     const path = require('node:path');
-    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8') + '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../assets/styles/app.css'), 'utf8');
     const buildSh = fs.readFileSync(path.resolve(__dirname, '../build_apk.sh'), 'utf8');
 
     // #paneLive must only display flex when .active (no bare #paneLive { display: flex !important; } overriding inactive state)
@@ -992,7 +991,8 @@ test('20. Persistent player dock stays visible on Movies/Series tabs and returni
 test('21. Fullscreen hides non-Live active panes above player, Artplayer subtitle wrapper has no dark strip, and closing PiP finishes app', () => {
     const fs = require('node:fs');
     const path = require('node:path');
-    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8') + '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../assets/styles/app.css'), 'utf8');
     const javaSrc = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
 
     // Fullscreen rules must beat .tab-pane:not(#paneLive).active specificity and keep #playerStageHost above panes
@@ -1013,7 +1013,8 @@ test('21. Fullscreen hides non-Live active panes above player, Artplayer subtitl
 test('22. Consolidated single Audio & Subtitles menu without bottom music button & non-overlapping modal layout', () => {
     const fs = require('node:fs');
     const path = require('node:path');
-    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8') + '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../assets/styles/app.css'), 'utf8');
 
     // Bottom control bar must not duplicate Settings Audio/Subtitle modal with a music note icon
     assert.ok(!html.includes("name: 'audio-btn'"), 'Removed redundant bottom bar music icon');
@@ -1029,7 +1030,8 @@ test('22. Consolidated single Audio & Subtitles menu without bottom music button
 test('23. Non-blocking LibVLC background executor prevents UI ANRs & Stremio Addons modal uses single-row tabs without nested scroll clipping', () => {
     const fs = require('node:fs');
     const path = require('node:path');
-    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8') + '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../assets/styles/app.css'), 'utf8');
     const javaSrc = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
 
     // MainActivity runs heavy LibVLC lifecycle operations off the UI thread and grants 15s VOD stall grace
@@ -1045,4 +1047,647 @@ test('23. Non-blocking LibVLC background executor prevents UI ANRs & Stremio Add
     assert.ok(html.includes('class="stremio-preset-grid"'));
     assert.ok(!html.includes('id="stremioAddonsList" style="display:flex;flex-direction:column;gap:8px;max-height:220px;'));
     assert.ok(html.includes('syncSourceModalHeaderForTab'));
+});
+
+test('24. Same-source matcher, per-episode resume, season rollover & Skip Intro/Credits overlays work end-to-end', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+
+    const StremioAddons = require('../assets/stremio_addons.js');
+
+    // 1. Test StremioAddons.extractSourceSignature & selectBestMatchingStream
+    const ep1Picked = {
+        addonId: 'addon.alpha',
+        addonName: 'Alpha CDN',
+        bingeGroup: 'alpha-hevc-1080p',
+        streamType: 'direct',
+        provider: 'Alpha',
+        quality: '1080p',
+        hdrTags: ['HDR'],
+        label: 'Alpha 1080p HDR'
+    };
+    const sig = StremioAddons.extractSourceSignature(ep1Picked);
+    assert.strictEqual(sig.bingeGroup, 'alpha-hevc-1080p');
+
+    const ep2Resolved = {
+        directStreams: [
+            { addonId: 'addon.beta', addonName: 'Beta', bingeGroup: 'beta-720', streamType: 'direct', quality: '720p', url: 'https://beta.example/ep2.mp4' },
+            { addonId: 'addon.alpha', addonName: 'Alpha CDN', bingeGroup: 'alpha-avc-720p', streamType: 'direct', quality: '720p', url: 'https://alpha.example/ep2_720.mp4' },
+            { addonId: 'addon.alpha', addonName: 'Alpha CDN', bingeGroup: 'alpha-hevc-1080p', streamType: 'direct', quality: '1080p', hdrTags: ['HDR'], url: 'https://alpha.example/ep2_1080.mp4' }
+        ],
+        torrentStreams: []
+    };
+    const directMatch = StremioAddons.selectBestMatchingStream(ep2Resolved, sig);
+    assert.ok(directMatch && directMatch.stream);
+    assert.strictEqual(directMatch.stream.url, 'https://alpha.example/ep2_1080.mp4');
+
+    // Without bingeGroup, fallback should match same addonId + quality
+    const noBingeSig = { ...sig, bingeGroup: '' };
+    const addonQualityMatch = StremioAddons.selectBestMatchingStream(ep2Resolved, noBingeSig);
+    assert.strictEqual(addonQualityMatch.stream.url, 'https://alpha.example/ep2_1080.mp4');
+
+    // Missing original addon should return null so #sourcesModal can prompt cleanly
+    const missingResolved = {
+        directStreams: [{ addonId: 'addon.other', addonName: 'Other', streamType: 'direct', quality: '1080p', url: 'https://other.example/ep2.mp4' }],
+        torrentStreams: []
+    };
+    assert.strictEqual(StremioAddons.selectBestMatchingStream(missingResolved, sig), null);
+
+    // Torrent matching requires torrServeConfigured: true
+    const torrentSig = StremioAddons.extractSourceSignature({
+        addonId: 'addon.p2p',
+        addonName: 'P2P Feed',
+        bingeGroup: 'pack-1080p',
+        streamType: 'torrent',
+        quality: '1080p',
+        provider: 'Tracker'
+    });
+    const torrentResolved = {
+        directStreams: [],
+        torrentStreams: [
+            { addonId: 'addon.p2p', addonName: 'P2P Feed', bingeGroup: 'pack-720p', streamType: 'torrent', quality: '720p', infoHash: '1111111111111111111111111111111111111111', seeds: 90 },
+            { addonId: 'addon.p2p', addonName: 'P2P Feed', bingeGroup: 'pack-1080p', streamType: 'torrent', quality: '1080p', infoHash: '2222222222222222222222222222222222222222', seeds: 25 }
+        ]
+    };
+    assert.strictEqual(StremioAddons.selectBestMatchingStream(torrentResolved, torrentSig, { torrServeConfigured: false }), null);
+    const tMatch = StremioAddons.selectBestMatchingStream(torrentResolved, torrentSig, { torrServeConfigured: true });
+    assert.strictEqual(tMatch.stream.infoHash, '2222222222222222222222222222222222222222');
+
+    // 2. Sandbox test index.html watch history, episode rollover, chapter classification & skip overlays
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const vodHelpersMatch = html.match(/window\.__vodChapters = \[\];[\s\S]*?function handleVodVideoEnded\(\) \{[\s\S]*?\n\s{8}\}/);
+    const historyMatch = html.match(/function getWatchHistory\(\) \{[\s\S]*?function removeFromWatchHistory\(id\)/);
+    const nextEpMatch = html.match(/function resolveNextSeriesEpisode\(params\) \{[\s\S]*?function playPrevSeriesEpisode\(\) \{[\s\S]*?\n\s{8}\}/);
+    assert.ok(vodHelpersMatch && historyMatch && nextEpMatch, 'VOD overlay, per-episode history, and next-episode helpers must exist');
+
+    const storage = {};
+    const makeEl = () => ({ style: { display: 'none' }, textContent: '', innerHTML: '', onclick: null, classList: { add() {}, remove() {}, contains: () => false } });
+    const dom = {
+        vodSkipIntroBtn: makeEl(),
+        vodNextEpisodeCard: makeEl(),
+        vodNextEpKicker: makeEl(),
+        vodNextEpTitle: makeEl(),
+        vodNextEpSub: makeEl(),
+        vodNextEpPlayBtn: makeEl(),
+        vodNextEpDismissBtn: makeEl(),
+        toggleAutoNextMenuBtn: makeEl()
+    };
+    let lastSeekSec = null;
+    let toastMsg = '';
+    const sandbox = {
+        localStorage: {
+            getItem: (k) => (Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null),
+            setItem: (k, v) => { storage[k] = String(v); }
+        },
+        document: {
+            body: { classList: { contains: () => false } },
+            getElementById: (id) => dom[id] || null
+        },
+        window: {
+            __vlcNativeState: { active: true, time: 185, duration: 1500, paused: false },
+            AndroidBridge: { vlcSeekMs: (ms) => { lastSeekSec = Math.floor(ms / 1000); } }
+        },
+        art: { video: { paused: false, currentTime: 185, duration: 1500 } },
+        video: { paused: false, currentTime: 185, duration: 1500 },
+        activeStreamSession: {
+            params: {
+                type: 'series',
+                season: 1,
+                episode: 2,
+                episodeTitle: 'Episode Two',
+                item: {
+                    id: 'tt1234567',
+                    type: 'series',
+                    title: 'Demo Show',
+                    seasonsList: [{ seasonNumber: 1, episodeCount: 2 }, { seasonNumber: 2, episodeCount: 3 }],
+                    episodesBySeason: {
+                        1: [{ epNumber: 1, title: 'Pilot' }, { epNumber: 2, title: 'Second' }],
+                        2: [{ epNumber: 1, title: 'Season Two Premiere' }]
+                    }
+                }
+            },
+            preferredSource: sig
+        },
+        renderContinueWatching: () => {},
+        showAspectToast: (m) => { toastMsg = m; },
+        showToast: (m) => { toastMsg = m; },
+        startStreamingMedia: () => {},
+        setInterval: () => 1,
+        clearInterval: () => {}
+    };
+    sandbox.window.AndroidBridge = sandbox.window.AndroidBridge;
+    vm.createContext(sandbox);
+    vm.runInContext(
+        historyMatch[0].replace(/function removeFromWatchHistory\(id\)$/, '')
+        + '\n' + nextEpMatch[0]
+        + '\n' + vodHelpersMatch[0],
+        sandbox
+    );
+
+    // Per-episode save & independent recall
+    sandbox.saveWatchProgress({ item: sandbox.activeStreamSession.params.item, type: 'series', season: 1, episode: 1, position: 125, duration: 1500, preferredSource: sig });
+    sandbox.saveWatchProgress({ item: sandbox.activeStreamSession.params.item, type: 'series', season: 1, episode: 2, position: 340, duration: 1500, preferredSource: sig });
+    assert.strictEqual(sandbox.getSavedVodPosition(sandbox.activeStreamSession.params.item, 'series', 1, 1), 125);
+    assert.strictEqual(sandbox.getSavedVodPosition(sandbox.activeStreamSession.params.item, 'series', 1, 2), 340);
+
+    // Completed episode (>=95%) resets resume to 0
+    sandbox.saveWatchProgress({ item: sandbox.activeStreamSession.params.item, type: 'series', season: 1, episode: 1, position: 1450, duration: 1500, completed: true });
+    assert.strictEqual(sandbox.getSavedVodPosition(sandbox.activeStreamSession.params.item, 'series', 1, 1), 0);
+
+    // Season rollover from S1E2 -> S2E1 with real title
+    const next = sandbox.resolveNextSeriesEpisode(sandbox.activeStreamSession.params);
+    assert.deepStrictEqual({ season: next.season, episode: next.episode, episodeTitle: next.episodeTitle }, {
+        season: 2,
+        episode: 1,
+        episodeTitle: 'Season Two Premiere'
+    });
+
+    // LibVLC chapters trigger Skip Intro & Credits overlays cleanly
+    sandbox.window.onNativeVlcChapters([
+        { index: 0, name: 'Opening Credits', startSec: 10, endSec: 95, kind: 'intro' },
+        { index: 1, name: 'End Credits', startSec: 1410, endSec: 1500, kind: 'credits' }
+    ]);
+    sandbox.updateVodSkipOverlays(40, 1500);
+    assert.strictEqual(dom.vodSkipIntroBtn.style.display, 'inline-flex');
+    assert.strictEqual(dom.vodNextEpisodeCard.style.display, 'none');
+    dom.vodSkipIntroBtn.onclick({ stopPropagation() {} });
+    assert.strictEqual(lastSeekSec, 95, 'Clicking Skip Intro seeks directly to chapter end');
+    assert.strictEqual(dom.vodSkipIntroBtn.style.display, 'none');
+
+    sandbox.updateVodSkipOverlays(1425, 1500);
+    assert.strictEqual(dom.vodNextEpisodeCard.style.display, 'flex');
+    assert.ok(dom.vodNextEpTitle.textContent.includes('S2 E1') && dom.vodNextEpTitle.textContent.includes('Season Two Premiere'));
+    sandbox.resetVodSkipOverlays();
+    assert.strictEqual(dom.vodNextEpisodeCard.style.display, 'none');
+});
+
+test('25. Changing source preserves timestamp across server chips, Sources modal, TorrServe & native LibVLC', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const javaSrc = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
+
+    // index.html source switching preserves getLiveVodPlaybackPosition() & lowers threshold to >2s
+    assert.ok(html.includes('artPendingSeek = (!isLive && startAt > 2)'), 'Resume threshold accepts >2s switches');
+    assert.ok(html.includes('hlsConfig.startPosition = artPendingSeek'), 'HLS passes startPosition directly');
+    assert.ok(/list\.querySelectorAll\('\.server-chip\[data-idx\]'\)\.forEach[\s\S]*?const resumePos = getLiveVodPlaybackPosition\(\);[\s\S]*?startAt: resumePos/.test(html));
+    assert.ok(/btnServerBarTorrents[\s\S]*?openSourcesModal\(\{ \.\.\.session\.params, position: resumePos \}\)/.test(html));
+    assert.ok(/btn-stream-play[\s\S]*?position: resumePos/.test(html));
+    assert.ok(html.includes('function launchTorrServeStream('));
+    assert.ok(html.includes('startAt: getLiveVodPlaybackPosition()'));
+    assert.ok(html.includes('flushVodWatchProgress'));
+
+    // MainActivity.java handles >2s seeks, post-Playing fallback seek, chapters, and onPause flush
+    assert.ok(javaSrc.includes('mPendingStartSeekMs'));
+    assert.ok(javaSrc.includes('mAppliedStartSeekForSeq'));
+    assert.ok(javaSrc.includes('if (startAtSec > 2)'));
+    assert.ok(javaSrc.includes('emitVlcChaptersToJs'));
+    assert.ok(javaSrc.includes('onNativeVlcChapters'));
+    assert.ok(/protected void onPause[\s\S]*?window\.flushVodWatchProgress/.test(javaSrc));
+});
+
+test('26. No startup auto-play, keep playing across Back navigation, duplicate/wrong-episode URL prevention & overlay z-index', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const StremioAddons = require('../assets/stremio_addons.js');
+
+    // 1. Episode-aware single-addon multi-CDN matcher never replays previous episode URL
+    const prevEpSig = StremioAddons.extractSourceSignature({
+        addonId: 'org.example.addon',
+        addonName: 'SampleAddon',
+        streamType: 'direct',
+        name: 'SampleShow.S05E05.1080p.WEB.DL.ESub.x264.mkv',
+        url: 'https://addon.example.org/extract/?index=0&url=https%3A%2F%2Fcdn1.example.org%2Fapi%2Ffile%2Fep5FileId%3Fdownload&__ref=https%3A%2F%2Fref.example.org%2F'
+    });
+    assert.strictEqual(prevEpSig.urlHost, 'cdn1.example.org');
+
+    const ep6Resolved = {
+        directStreams: [
+            {
+                addonId: 'org.example.addon',
+                addonName: 'SampleAddon',
+                streamType: 'direct',
+                quality: '1080p',
+                name: 'SampleShow.S05E01.1080p.WEB.DL.ESub.x264.mkv',
+                url: 'https://cdn1.example.org/api/file/ep5FileId?download&__ref=https%3A%2F%2Fref.example.org%2F'
+            },
+            {
+                addonId: 'org.example.addon',
+                addonName: 'SampleAddon',
+                streamType: 'direct',
+                quality: '1080p',
+                name: 'SampleShow.S05E06.1080p.WEB.DL.ESub.x264.mkv',
+                url: 'https://cdn2.example.org/hls/s5e6/master.txt'
+            },
+            {
+                addonId: 'org.example.addon',
+                addonName: 'SampleAddon',
+                streamType: 'direct',
+                quality: '1080p',
+                name: 'SampleShow.S05E06.1080p.WEB.DL.ESub.x264.mkv',
+                url: 'https://cdn1.example.org/api/file/realEp6Id?download'
+            }
+        ],
+        torrentStreams: []
+    };
+    const nextEpPick = StremioAddons.selectBestMatchingStream(ep6Resolved, prevEpSig, {
+        season: 5,
+        episode: 6,
+        previousStreamUrl: 'https://cdn1.example.org/api/file/ep5FileId?download&__ref=https%3A%2F%2Fref.example.org%2F'
+    });
+    assert.ok(nextEpPick && nextEpPick.stream);
+    assert.strictEqual(nextEpPick.stream.url, 'https://cdn1.example.org/api/file/realEp6Id?download', 'Must skip stale ep5FileId / S05E01 and pick S05E06 on matching cdn1.example.org host');
+
+    // If ONLY the exact duplicate URL exists in resolved streams, refuse to auto-replay it for a new episode
+    const onlyDupResolved = {
+        directStreams: [ep6Resolved.directStreams[0]],
+        torrentStreams: []
+    };
+    assert.strictEqual(
+        StremioAddons.selectBestMatchingStream(onlyDupResolved, prevEpSig, {
+            season: 5,
+            episode: 6,
+            previousStreamUrl: 'https://cdn1.example.org/api/file/ep5FileId?download&__ref=https%3A%2F%2Fref.example.org%2F'
+        }),
+        null
+    );
+
+    // 2. HTML, Manifest & MainActivity behavioral invariants
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8') + '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../assets/styles/app.css'), 'utf8');
+    const javaSrc = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const manifestXml = fs.readFileSync(path.resolve(__dirname, '../AndroidManifest.xml'), 'utf8');
+
+    assert.ok(!html.includes('Auto-play first favorite or Sony Entertainment Television HD'), 'App must not auto-play anything on launch');
+    assert.ok(!html.includes('Stopping active VOD playback inside Movies tab'));
+    assert.ok(!html.includes('Stopping active VOD playback inside Series tab'));
+    assert.ok(!html.includes('Stopping active stream playback and restoring channel'));
+    assert.ok(/\.vod-skip-intro-btn\s*\{[\s\S]*?z-index:\s*85/.test(html), 'Skip Intro button sits above Artplayer mask/bottom controls');
+    assert.ok(/\.vod-next-ep-card\s*\{[\s\S]*?z-index:\s*85/.test(html), 'Next Episode card sits above Artplayer mask/bottom controls');
+    assert.ok(/attachContinueCardEvents[\s\S]*?if\s*\(histItem\.type\s*===\s*'series'\)\s*\{\s*openDetailModal\(histItem\);/s.test(html), 'Continue Watching series opens Detail modal');
+    assert.ok(/attachContinueCardEvents[\s\S]*?autoSameSource:\s*Boolean\(prefSource\)/.test(html));
+    assert.ok(html.includes('id="detailPlayProgress"') && html.includes('id="detailWatchFromStartBtn"'), 'Hotstar-style Resume progress bar & Watch from Beginning button present');
+    assert.ok(html.includes('id="seasonTabs"') && html.includes('season-tab-btn'), 'Underlined horizontal Season tabs present');
+    assert.ok(/\.rail-header\s*\{[\s\S]*?flex-wrap:\s*nowrap;/.test(html), '.rail-header aligns badge inline without wrapping');
+    assert.ok(javaSrc.includes('mSeekVerifyRetriesForSeq'));
+    assert.ok(javaSrc.includes('maybeRetryPendingStartSeek'));
+    assert.ok(manifestXml.includes('android:versionCode="5"'));
+    assert.ok(manifestXml.includes('android:versionName="1.4.0"'));
+});
+
+test('27. TheIntroDB v4 integration resolves intro/recap/preview/credits, handles 404/429 & feeds VOD overlays', async () => {
+    delete require.cache[require.resolve('../assets/stremio_addons.js')];
+    const TidbClient = require('../assets/stremio_addons.js');
+
+    // 1. Identity collection & normalization priority
+    const idents = TidbClient.collectTidbIdentities({
+        imdbId: 'tt12004706',
+        stremioId: 'series:tt12004706',
+        tvdbId: '381234',
+        tmdbId: '101352'
+    });
+    assert.deepStrictEqual(idents, [
+        { param: 'imdb_id', value: 'tt12004706' },
+        { param: 'tvdb_id', value: '381234' },
+        { param: 'tmdb_id', value: '101352' }
+    ]);
+
+    const tmdbPrefixed = TidbClient.collectTidbIdentities({ stremioId: 'tmdb:1399' });
+    assert.deepStrictEqual(tmdbPrefixed, [{ param: 'tmdb_id', value: '1399' }]);
+
+    // 2. Segment parsing (ms -> s, open-ended credits allowed)
+    const parsed = TidbClient.parseTidbSegments({
+        recap: [{ start_ms: 0, end_ms: 28000 }],
+        intro: [{ start_ms: 65000, end_ms: 142000 }],
+        preview: [{ start_ms: 1580000, end_ms: 1615000 }],
+        credits: [{ start_ms: 1620000, end_ms: null }]
+    });
+    assert.strictEqual(parsed.length, 4);
+    assert.strictEqual(parsed[0].kind, 'recap');
+    assert.strictEqual(parsed[0].startSec, 0);
+    assert.strictEqual(parsed[0].endSec, 28);
+    assert.strictEqual(parsed[1].kind, 'intro');
+    assert.strictEqual(parsed[1].startSec, 65);
+    assert.strictEqual(parsed[1].endSec, 142);
+    assert.strictEqual(parsed[2].kind, 'preview');
+    assert.strictEqual(parsed[3].kind, 'credits');
+    assert.strictEqual(parsed[3].endSec, null);
+
+    // 3. Mock fetch: IMDb returns 404, falls back to TVDB which returns segments, then cached on repeat
+    const calls = [];
+    const origFetch = global.fetch;
+    try {
+        TidbClient.setTidbApiKey('tidb_test_key_123');
+        assert.strictEqual(TidbClient.getTidbApiKey(), 'tidb_test_key_123');
+
+        global.fetch = async (url, opts) => {
+            calls.push({ url, opts });
+            if (url.includes('imdb_id=tt12004706')) {
+                return { status: 404, ok: false, headers: new Map(), json: async () => ({}) };
+            }
+            if (url.includes('tvdb_id=381234')) {
+                return {
+                    status: 200,
+                    ok: true,
+                    headers: new Map(),
+                    json: async () => ({
+                        intro: [{ start_ms: 5000, end_ms: 48000 }],
+                        credits: [{ start_ms: 1650000, end_ms: 1740000 }]
+                    })
+                };
+            }
+            return { status: 204, ok: false, headers: new Map(), json: async () => null };
+        };
+
+        const segs = await TidbClient.fetchIntroDbSegments({
+            type: 'series',
+            imdbId: 'tt12004706',
+            tvdbId: 381234,
+            tmdbId: 101352,
+            season: 5,
+            episode: 1,
+            durationMs: 1750000
+        });
+        assert.strictEqual(segs.length, 2);
+        assert.strictEqual(calls.length, 2);
+        assert.ok(calls[0].url.includes('https://api.theintrodb.org/v4/media?'));
+        assert.ok(calls[0].url.includes('season=5&episode=1'));
+        assert.strictEqual(calls[0].opts.headers.Authorization, 'Bearer tidb_test_key_123');
+
+        // Cached second call should not hit network
+        const segsCached = await TidbClient.fetchIntroDbSegments({
+            type: 'series',
+            imdbId: 'tt12004706',
+            tvdbId: 381234,
+            season: 5,
+            episode: 1
+        });
+        assert.strictEqual(segsCached.length, 2);
+        assert.strictEqual(calls.length, 2);
+
+        // 429 usage limit triggers clean backoff & stops hammering remaining identities
+        global.fetch = async (url) => {
+            calls.push({ url });
+            return {
+                status: 429,
+                ok: false,
+                headers: new Map([['Retry-After', '120']]),
+                json: async () => ({ code: 'usage_limit_exceeded', retry_after_seconds: 120 })
+            };
+        };
+        const limited = await TidbClient.fetchIntroDbSegments({
+            type: 'movie',
+            imdbId: 'tt9990001',
+            tmdbId: '9990001'
+        });
+        assert.deepStrictEqual(limited, []);
+        assert.strictEqual(calls.length, 3, 'Stops remaining identities immediately on 429');
+
+        const blockedByBackoff = await TidbClient.fetchIntroDbSegments({
+            type: 'movie',
+            imdbId: 'tt9990002'
+        });
+        assert.deepStrictEqual(blockedByBackoff, []);
+        assert.strictEqual(calls.length, 3, 'Honors backoff window before making new API requests');
+    } finally {
+        global.fetch = origFetch;
+        TidbClient.setTidbApiKey('');
+    }
+
+    // 4. HTML, Java & UI integration checks (exact-only skip timestamps, kebab menu, Hotstar/Netflix polish)
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const javaSrc = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/MainActivity.java'), 'utf8');
+
+    assert.ok(html.includes('id="tidbApiKeyInput"') && html.includes('id="btnSaveTidbKey"'), 'TIDB API key setting present in BYOC modal');
+    assert.ok(html.includes('loadIntroDbSegmentsForSession(activeStreamSession'), 'VOD launch hooks fetch TheIntroDB segments');
+    assert.ok(/updateVodSkipOverlays[\s\S]*window\.__tidbSegments[\s\S]*seg\.kind === 'recap'[\s\S]*seg\.kind === 'preview'/s.test(html), 'VOD overlay handles TheIntroDB recap/intro/preview/credits');
+    assert.ok(javaSrc.includes('mChapterPollRetriesForSeq') && javaSrc.includes('return "recap"') && javaSrc.includes('return "preview"'), 'MainActivity retries late MKV chapters & classifies recap/preview');
+    assert.ok(html.includes('id="openFeedbackMenuBtn"') && html.includes('id="parentalMenuBadge"') && html.includes('id="autoNextMenuBadge"'), 'Cleaned kebab menu exposes feedback and status badges');
+    assert.ok(html.includes('id="movieFiltersToggleBtn"') && html.includes('id="seriesFiltersToggleBtn"'), 'Collapsible filter drawers simplify discovery screens');
+
+    // Verify exact-only policy: no false Skip Intro at 0:03 and no early -90s Up Next without exact segments
+    const vodMatch = html.match(/window\.__vodChapters = \[\];[\s\S]*?function handleVodVideoEnded\(\) \{[\s\S]*?\n\s{8}\}/);
+    assert.ok(vodMatch);
+    const makeEl = () => ({ style: { display: 'none' }, textContent: '', onclick: null });
+    const dom = {
+        vodSkipIntroBtn: makeEl(),
+        vodNextEpisodeCard: makeEl(),
+        vodNextEpKicker: makeEl(),
+        vodNextEpTitle: makeEl(),
+        vodNextEpSub: makeEl(),
+        vodNextEpPlayBtn: makeEl(),
+        vodNextEpDismissBtn: makeEl()
+    };
+    const sandbox = {
+        localStorage: { getItem: () => null, setItem: () => {} },
+        document: { body: { classList: { contains: () => false } }, getElementById: (id) => dom[id] || null },
+        window: { __vlcNativeState: { active: true, time: 0, duration: 1500, paused: false } },
+        art: null,
+        video: null,
+        activeStreamSession: { params: { type: 'series', season: 1, episode: 1, item: { id: 'tt12004706', type: 'series', title: 'Panchayat' } } },
+        resolveNextSeriesEpisode: () => ({ season: 1, episode: 2, episodeTitle: 'Ep 2' }),
+        setInterval: () => 1,
+        clearInterval: () => {}
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(vodMatch[0], sandbox);
+    sandbox.window.__tidbState = 'empty';
+    sandbox.updateVodSkipOverlays(5, 1500);
+    assert.strictEqual(dom.vodSkipIntroBtn.style.display, 'none', 'No blind 0:03 intro button when no exact segment exists');
+    sandbox.updateVodSkipOverlays(1415, 1500);
+    assert.strictEqual(dom.vodNextEpisodeCard.style.display, 'none', 'No blind -90s credits card when no exact credits exist');
+});
+
+test('28. DiscoveryEngine & StremioAddons BYOC filters fix Trending grid, Latest year param, Bollywood/South/Dual/K-Drama/Anime & Sort', async () => {
+    delete require.cache[require.resolve('../assets/stremio_addons.js')];
+    delete require.cache[require.resolve('../assets/discovery_engine.js')];
+    const StremioAddons = require('../assets/stremio_addons.js');
+    const DiscoveryEngine = require('../assets/discovery_engine.js');
+
+    const requestedUrls = [];
+    const curYear = String(new Date().getFullYear());
+    const catalogPayloads = {
+        movie_top: [
+            { id: 'tt111', type: 'movie', name: 'Hollywood Top Action', genres: ['Action', 'Sci-Fi'], country: 'USA', releaseInfo: '2024', imdbRating: '7.4', popularity: 95 },
+            { id: 'tt222', type: 'movie', name: 'Drishyam 2', genres: ['Thriller', 'Drama'], country: 'India', releaseInfo: '2022', imdbRating: '8.2', popularity: 80 }
+        ],
+        movie_rating: [
+            { id: 'tt333', type: 'movie', name: 'Classic Noir', genres: ['Crime', 'Drama'], country: 'USA', releaseInfo: '1994', imdbRating: '9.1', popularity: 60 },
+            { id: 'tt444', type: 'movie', name: 'Modern Sci-Fi', genres: ['Sci-Fi'], country: 'UK', releaseInfo: '2025', imdbRating: '8.6', popularity: 90 }
+        ],
+        movie_year: [
+            { id: 'tt555', type: 'movie', name: `Release ${curYear}`, genres: ['Action'], country: 'India', releaseInfo: curYear, imdbRating: '8.0', popularity: 88 }
+        ],
+        movie_hindi: [
+            { id: 'tt666', type: 'movie', name: 'Hindi Blockbuster', genres: ['Action', 'Drama'], country: 'India', releaseInfo: '2025', imdbRating: '8.1', popularity: 92 }
+        ],
+        movie_south: [
+            { id: 'tt777', type: 'movie', name: 'Baahubali Telugu Saga', genres: ['Action'], country: 'India', releaseInfo: '2015', imdbRating: '8.0', popularity: 94 }
+        ],
+        series_korea: [
+            { id: 'tt888', type: 'series', name: 'Seoul Thriller', genres: ['Action & Adventure', 'Mystery'], country: 'South Korea', releaseInfo: '2024', imdbRating: '8.5', popularity: 91 }
+        ],
+        series_anime: [
+            { id: 'tt999', type: 'series', name: 'Anime Blade', genres: ['Animation', 'Sci-Fi'], country: 'Japan', releaseInfo: '2023', imdbRating: '8.7', popularity: 93 }
+        ]
+    };
+
+    const origFetch = global.fetch;
+    global.fetch = async (url) => {
+        requestedUrls.push(url);
+        let metas = [];
+        if (url.includes('/catalog/movie/year/genre=')) metas = catalogPayloads.movie_year;
+        else if (url.includes('/catalog/movie/imdbRating')) metas = catalogPayloads.movie_rating;
+        else if (url.includes('/catalog/movie/top/search=hindi') || url.includes('/catalog/movie/top/search=bollywood')) metas = catalogPayloads.movie_hindi;
+        else if (url.includes('/catalog/movie/top/search=telugu') || url.includes('/catalog/movie/top/search=tamil')) metas = catalogPayloads.movie_south;
+        else if (url.includes('/catalog/series/top/search=korean')) metas = catalogPayloads.series_korea;
+        else if (url.includes('/catalog/series/top/search=anime')) metas = catalogPayloads.series_anime;
+        else if (url.includes('/catalog/movie/top')) metas = catalogPayloads.movie_top;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ metas }), json: async () => ({ metas }) };
+    };
+
+    try {
+        // 1. Metadata preservation in normalizeMetaPreview
+        assert.strictEqual(StremioAddons.mapGenreToCinemeta('Sci-Fi & Fantasy'), 'Sci-Fi');
+        assert.strictEqual(StremioAddons.mapGenreToCinemeta('Action & Adventure'), 'Action');
+
+        // 2. Trending opens non-empty results grid (even without TMDb key)
+        const trendingRes = await DiscoveryEngine.executeDiscoveryFilter({
+            type: 'movie',
+            filterState: { quickType: 'trending', sortBy: 'popularity.desc' },
+            hasTmdbKey: false,
+            stremioAddons: StremioAddons
+        });
+        assert.ok(trendingRes.items.length >= 2);
+        assert.ok(trendingRes.items[0].popularity >= trendingRes.items[1].popularity);
+        assert.strictEqual(trendingRes.items[1].country, 'India');
+
+        // 3. Latest passes required genre=<year> to Cinemeta year catalog
+        const latestRes = await DiscoveryEngine.executeDiscoveryFilter({
+            type: 'movie',
+            filterState: { quickType: 'latest', sortBy: 'popularity.desc' },
+            hasTmdbKey: false,
+            stremioAddons: StremioAddons
+        });
+        assert.ok(requestedUrls.some(u => u.includes(`/catalog/movie/year/genre=${curYear}.json`)), 'Latest must pass required year genre');
+        assert.ok(latestRes.items.some(i => i.id === 'tt555'));
+
+        // 4. Bollywood & South Dubbed exclude Western USA items and return matching regional items
+        const bollyRes = await DiscoveryEngine.executeDiscoveryFilter({
+            type: 'movie',
+            filterState: { quickType: 'bollywood', sortBy: 'popularity.desc' },
+            hasTmdbKey: false,
+            stremioAddons: StremioAddons
+        });
+        assert.ok(bollyRes.items.some(i => i.country === 'India'));
+        assert.ok(!bollyRes.items.some(i => i.country === 'USA'), 'Bollywood must exclude USA titles');
+
+        const southRes = await DiscoveryEngine.executeDiscoveryFilter({
+            type: 'movie',
+            filterState: { quickType: 'south', sortBy: 'popularity.desc' },
+            hasTmdbKey: false,
+            stremioAddons: StremioAddons
+        });
+        assert.ok(southRes.items.some(i => /Telugu/i.test(i.title)));
+        assert.ok(!southRes.items.some(i => i.country === 'USA'));
+
+        // 5. Series K-Dramas (ko) & Anime (ja + Animation) + Classics (<2000) + Rating Sort
+        const kdramaRes = await DiscoveryEngine.executeDiscoveryFilter({
+            type: 'series',
+            filterState: { language: 'ko', sortBy: 'vote_average.desc' },
+            hasTmdbKey: false,
+            stremioAddons: StremioAddons
+        });
+        assert.ok(kdramaRes.items.some(i => i.country === 'South Korea'));
+
+        const animeRes = await DiscoveryEngine.executeDiscoveryFilter({
+            type: 'series',
+            filterState: { language: 'ja', genreName: 'Animation', sortBy: 'popularity.desc' },
+            hasTmdbKey: false,
+            stremioAddons: StremioAddons
+        });
+        assert.ok(animeRes.items.some(i => i.country === 'Japan'));
+
+        const classicsRes = await DiscoveryEngine.executeDiscoveryFilter({
+            type: 'movie',
+            filterState: { year: 'Classics', sortBy: 'vote_average.desc' },
+            hasTmdbKey: false,
+            stremioAddons: StremioAddons
+        });
+        assert.ok(classicsRes.items.every(i => parseInt(i.year, 10) < 2000));
+    } finally {
+        global.fetch = origFetch;
+    }
+});
+
+test('29. Conservative XMLTV EPG matcher, chunked Live TV rendering, kebab cleanup, and VOD Next-Server failover', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const html = fs.readFileSync(path.resolve(__dirname, '../assets/index.html'), 'utf8');
+    const epgJava = fs.readFileSync(path.resolve(__dirname, '../src/org/streamsutra/app/EpgParser.java'), 'utf8');
+
+    // 1. Conservative EPG matcher in JS & EpgParser.java avoids false collisions while stripping @SD/@HD
+    const epgIdxMatch = html.match(/let epgCustomByIdMap = new Map\(\);[\s\S]*?\n\s{8}function updateCurrentEPG/);
+    assert.ok(epgIdxMatch);
+    const sandbox = {
+        window: {
+            customXmltvEpg: {
+                'aajtak.in@sd': [{ t: 'Morning News', s: 100, e: 200 }],
+                'bbc one hd': [{ t: 'BBC One Show', s: 100, e: 200 }],
+                'sony sab': [{ t: 'Taarak Mehta', s: 100, e: 200 }]
+            }
+        },
+        epgData: null,
+        Map
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(epgIdxMatch[0].replace(/\n\s{8}function updateCurrentEPG$/, ''), sandbox);
+
+    // Strips @sd base suffix safely
+    assert.strictEqual(sandbox.getChannelEPGPrograms({ title: 'Aaj Tak', tvgId: 'AajTak.in' })?.[0]?.t, 'Morning News');
+    // Strips HD tag conservatively while preserving numbers & brand words
+    assert.strictEqual(sandbox.getChannelEPGPrograms({ title: 'BBC One (1080p)' })?.[0]?.t, 'BBC One Show');
+    assert.strictEqual(sandbox.getChannelEPGPrograms({ title: 'BBC Two (1080p)' }), null, 'BBC Two must not falsely match BBC One');
+    assert.strictEqual(sandbox.getChannelEPGPrograms({ title: 'Sony' }), null, 'Short/partial brand must not falsely match Sony Sab');
+    assert.ok(epgJava.includes('stripFeedSuffix') && epgJava.includes('normalizeStrictTitleKey'));
+
+    // 2. Chunked Live TV rendering, kebab cleanup, Multi-View removal & VOD Next-Server recovery
+    assert.ok(html.includes('LIVE_CHANNEL_BATCH_SIZE = 60') && html.includes('appendChannelBatch'));
+    assert.ok(!html.includes('id="multiViewContainer"') && !html.includes('function toggleMultiView'), 'Removed TV-mode multi-view clutter');
+    assert.ok(html.includes('switchToNextVodServer()') && html.includes('Next Server'));
+
+    // 3. Watchlist check + Hero / Series Spotlight render without ReferenceError: isInWatchlist is not defined
+    const wlMatch = html.match(/function getWatchlist\(\)[\s\S]*?function toggleWatchlist\(item\)[\s\S]*?\n\s{8}\}/);
+    const spotMatch = html.match(/function renderSeriesSpotlightCard\(spotlightWrap, topShow\)[\s\S]*?\n\s{8}\}/);
+    const heroMatch = html.match(/function renderHeroCarousel\(heroWrap, dotsWrap, heroItems\)[\s\S]*?\n\s{8}\}/);
+    assert.ok(wlMatch && spotMatch && heroMatch, 'Watchlist, Spotlight, and Hero Carousel blocks present');
+
+    const noopBtn = { textContent: '', addEventListener() {}, dataset: { idx: '0' } };
+    const noopCard = { addEventListener() {}, querySelector: () => noopBtn, dataset: { idx: '0' } };
+    const wrapMock = () => ({ innerHTML: '', querySelector: () => noopCard, querySelectorAll: () => [noopCard] });
+    const heroSandbox = {
+        localStorage: { getItem: () => JSON.stringify([{ id: 'tt100' }]), setItem() {} },
+        escapeHtml: (s) => String(s),
+        rememberMediaItems() {},
+        updateDetailWatchlistBtn() {},
+        setupHeroTouchSwipe() {},
+        startHeroAutoRotation() {},
+        openDetailModal() {},
+        activeTab: 'paneMovies'
+    };
+    vm.createContext(heroSandbox);
+    vm.runInContext(wlMatch[0] + '\n' + spotMatch[0] + '\n' + heroMatch[0], heroSandbox);
+    assert.strictEqual(heroSandbox.isInWatchlist('tt100'), true);
+    assert.strictEqual(heroSandbox.isInWatchlist('tt999'), false);
+    const sWrap = wrapMock();
+    heroSandbox.renderSeriesSpotlightCard(sWrap, { id: 'tt100', title: 'Panchayat', backdrop: 'b.jpg', rating: '9.0', year: '2026' });
+    assert.ok(sWrap.innerHTML.includes('✓ My List'));
+    const hWrap = wrapMock();
+    heroSandbox.renderHeroCarousel(hWrap, wrapMock(), [{ id: 'tt999', title: 'Test Film', type: 'movie', backdrop: 'b.jpg', rating: '8.1', genre: ['Action'] }]);
+    assert.ok(hWrap.innerHTML.includes('+ My List'));
 });

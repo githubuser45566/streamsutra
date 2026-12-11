@@ -45,8 +45,6 @@ import org.videolan.libvlc.Media;
 import org.videolan.libvlc.MediaPlayer;
 import org.videolan.libvlc.interfaces.IMedia;
 import org.videolan.libvlc.interfaces.IVLCVout;
-import org.xmlpull.v1.XmlPullParser;
-import org.xmlpull.v1.XmlPullParserFactory;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -55,7 +53,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
-import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -123,7 +120,28 @@ public class MainActivity extends Activity {
     private final ExecutorService mVlcEngineExecutor = Executors.newSingleThreadExecutor();
     private volatile long mSubtitleLoadSeq = 0;
     private volatile long mVlcPlaySeq = 0;
+    private volatile long mPendingStartSeekMs = 0;
+    private volatile boolean mAppliedStartSeekForSeq = false;
+    private volatile int mSeekVerifyRetriesForSeq = 0;
+    private volatile long mChaptersEmittedForSeq = -1;
+    private volatile int mChapterPollRetriesForSeq = 0;
     private volatile float mLastBufferingPct = -1f;
+    private volatile String mDefaultHttpUserAgent = null;
+
+    private String getDefaultHttpUserAgent() {
+        if (mDefaultHttpUserAgent != null) {
+            return mDefaultHttpUserAgent;
+        }
+        String ver = "1.4.0";
+        try {
+            String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (pkgVer != null && !pkgVer.trim().isEmpty()) {
+                ver = pkgVer.trim();
+            }
+        } catch (Exception ignored) {}
+        mDefaultHttpUserAgent = "Mozilla/5.0 (Linux; Android 13; Mobile) StreamSutra/" + ver;
+        return mDefaultHttpUserAgent;
+    }
     private final List<Long> mVlcStallTimestamps = new ArrayList<>();
     private static final long PTS_STALL_TIMEOUT_MS = 4500L;
     private static final long PTS_STALL_TIMEOUT_VOD_MS = 15000L;
@@ -574,7 +592,7 @@ public class MainActivity extends Activity {
                     conn.setConnectTimeout(12000);
                     conn.setReadTimeout(18000);
                     conn.setInstanceFollowRedirects(false);
-                    conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty()) ? userAgent : "Mozilla/5.0 (Linux; Android 13; Mobile) StreamSutra/1.2");
+                    conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty()) ? userAgent : getDefaultHttpUserAgent());
                     if (referer != null && !referer.isEmpty()) {
                         conn.setRequestProperty("Referer", referer);
                     }
@@ -643,7 +661,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String parseXmltvToJson(String urlStr, String filterJson) {
-            return parseXmltvFeedStreaming(urlStr, filterJson);
+            return EpgParser.parseXmltvFeedStreaming(urlStr, filterJson, getDefaultHttpUserAgent());
         }
 
         @JavascriptInterface
@@ -787,7 +805,7 @@ public class MainActivity extends Activity {
         public void vlcAddSubtitle(String subUrl, boolean select) {
             if (subUrl == null || subUrl.trim().isEmpty()) return;
             final String rawSubUrl = subUrl.trim();
-            final String cleanSubUrl = stripInternalProxyParams(rawSubUrl);
+            final String cleanSubUrl = HttpProxyHelper.stripInternalProxyParams(rawSubUrl);
             if (!isAllowedHttpUrl(cleanSubUrl)) {
                 AppLogger.log("Security", "Blocked vlcAddSubtitle with disallowed scheme: " + subUrl);
                 return;
@@ -802,7 +820,7 @@ public class MainActivity extends Activity {
             mSubtitleExecutor.execute(() -> {
                 HttpURLConnection conn = null;
                 try {
-                    conn = openProxiedConnection(cleanSubUrl, null, customUa, customRef, customHdrs, 0);
+                    conn = HttpProxyHelper.openProxiedConnection(cleanSubUrl, null, customUa, customRef, customHdrs, 0);
                     int code = conn.getResponseCode();
                     if (code < 200 || code >= 400) {
                         AppLogger.log("LibVLC", "Subtitle HTTP " + code + ": " + cleanSubUrl);
@@ -904,7 +922,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static boolean isAllowedHttpUrl(String rawUrl) {
+    static boolean isAllowedHttpUrl(String rawUrl) {
         if (rawUrl == null) return false;
         String trimmed = rawUrl.trim();
         if (trimmed.isEmpty()) return false;
@@ -1075,8 +1093,27 @@ public class MainActivity extends Activity {
                         } catch (Exception ignored) {}
                         setPlayerKeepScreenOn(true);
                         startPtsWatchdog();
+                        if (mPendingStartSeekMs > 2000L && mLastVlcIsSeekable
+                                && (totalLen <= 0 || mPendingStartSeekMs < totalLen - 3000L)
+                                && (mLastPtsMs < 0 || mLastPtsMs < mPendingStartSeekMs - 8000L)
+                                && !mAppliedStartSeekForSeq) {
+                            mAppliedStartSeekForSeq = true;
+                            final long targetSeekMs = mPendingStartSeekMs;
+                            final long playSeqSnapshot = mVlcPlaySeq;
+                            mVlcEngineExecutor.execute(() -> {
+                                final MediaPlayer p = mVlcPlayer;
+                                if (playSeqSnapshot == mVlcPlaySeq && mVlcActive && p != null && !p.isReleased()) {
+                                    try {
+                                        mLastPtsWallMs = System.currentTimeMillis();
+                                        p.setTime(targetSeekMs);
+                                        AppLogger.log("LibVLC", "Applied fallback start seek to " + (targetSeekMs / 1000L) + "s");
+                                    } catch (Exception ignored) {}
+                                }
+                            });
+                        }
                         emitVlcJsEvent("playing", mLastPtsMs, totalLen, false);
                         emitVlcTracksToJs(true);
+                        emitVlcChaptersToJs(mVlcPlaySeq, totalLen);
                         break;
                     case MediaPlayer.Event.Paused:
                         mVlcIsPlaying = false;
@@ -1117,20 +1154,37 @@ public class MainActivity extends Activity {
                     case MediaPlayer.Event.TimeChanged:
                         long curPts = event.getTimeChanged();
                         if (curPts <= 0) curPts = mVlcPlayer.getTime();
+                        long totalLenTc = mVlcPlayer.getLength();
+                        if (totalLenTc > 0) mLastVlcIsSeekable = true;
                         if (curPts != mLastPtsMs && curPts >= 0) {
                             mLastPtsMs = curPts;
                             mLastPtsWallMs = System.currentTimeMillis();
                             mPtsWatchdogRetries = 0;
                         }
+                        if (mPendingStartSeekMs > 2000L) {
+                            maybeRetryPendingStartSeek(curPts, totalLenTc);
+                        }
                         long nowT = System.currentTimeMillis();
+                        if (mChaptersEmittedForSeq != mVlcPlaySeq) {
+                            emitVlcChaptersToJs(mVlcPlaySeq, totalLenTc);
+                        }
                         if (nowT - mVlcLastProgressEmitMs >= 250) {
                             mVlcLastProgressEmitMs = nowT;
-                            emitVlcJsEvent("progress", curPts, mVlcPlayer.getLength(), !mVlcPlayer.isPlaying());
+                            emitVlcJsEvent("progress", curPts, totalLenTc, !mVlcPlayer.isPlaying());
                         }
                         break;
                     case MediaPlayer.Event.LengthChanged:
+                        long lenChangedMs = mVlcPlayer.getLength();
+                        long curPtsLen = mVlcPlayer.getTime();
+                        if (lenChangedMs > 0) mLastVlcIsSeekable = true;
+                        if (mChaptersEmittedForSeq != mVlcPlaySeq) {
+                            emitVlcChaptersToJs(mVlcPlaySeq, lenChangedMs);
+                        }
+                        if (mPendingStartSeekMs > 2000L) {
+                            maybeRetryPendingStartSeek(curPtsLen, lenChangedMs);
+                        }
                         mVlcLastProgressEmitMs = System.currentTimeMillis();
-                        emitVlcJsEvent("progress", mVlcPlayer.getTime(), mVlcPlayer.getLength(), !mVlcPlayer.isPlaying());
+                        emitVlcJsEvent("progress", curPtsLen, lenChangedMs, !mVlcPlayer.isPlaying());
                         break;
                     default:
                         break;
@@ -1202,6 +1256,11 @@ public class MainActivity extends Activity {
             stopOpeningWatchdog();
             mVlcActive = true;
             mVlcIsPlaying = false;
+            mPendingStartSeekMs = (startAtSec > 2) ? (startAtSec * 1000L) : 0L;
+            mAppliedStartSeekForSeq = false;
+            mSeekVerifyRetriesForSeq = 0;
+            mChaptersEmittedForSeq = -1;
+            mChapterPollRetriesForSeq = 0;
             mLastPtsMs = -1;
             mLastPtsWallMs = 0;
             mLastBufferingPct = -1f;
@@ -1230,7 +1289,7 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception ignored) {}
             }
-            final String cleanUrl = stripInternalProxyParams(rawUrl);
+            final String cleanUrl = HttpProxyHelper.stripInternalProxyParams(rawUrl);
             mLastVlcRawUrl = rawUrl;
             mLastVlcCleanUrl = cleanUrl;
             mLastVlcTitle = title != null ? title : "VOD";
@@ -1289,7 +1348,7 @@ public class MainActivity extends Activity {
                         if (finalRef != null && !finalRef.isEmpty()) {
                             media.addOption(":http-referrer=" + finalRef);
                         }
-                        if (startAtSec > 10 && "vod".equals(effectiveProfile)) {
+                        if (startAtSec > 2) {
                             media.addOption(":start-time=" + startAtSec);
                         }
                         mCurrentVlcMedia = media;
@@ -1329,6 +1388,11 @@ public class MainActivity extends Activity {
         mSubtitleLoadSeq++;
         mVlcActive = false;
         mVlcIsPlaying = false;
+        mPendingStartSeekMs = 0;
+        mAppliedStartSeekForSeq = false;
+        mSeekVerifyRetriesForSeq = 0;
+        mChaptersEmittedForSeq = -1;
+        mChapterPollRetriesForSeq = 0;
         mVlcResumeOnForeground = false;
         mVlcRetriedNoRef = false;
         mPtsWatchdogRetries = 0;
@@ -1571,6 +1635,93 @@ public class MainActivity extends Activity {
             AppLogger.log("LibVLC", "buildVlcTracksPayload error: " + e.getMessage());
         }
         return payload;
+    }
+
+    private void maybeRetryPendingStartSeek(long curPtsMs, long totalLenMs) {
+        if (mPendingStartSeekMs <= 2000L || !mVlcActive || mVlcPlayer == null || mVlcPlayer.isReleased()) return;
+        if (curPtsMs >= mPendingStartSeekMs - 8000L) {
+            mPendingStartSeekMs = 0L;
+            return;
+        }
+        boolean seekable = mLastVlcIsSeekable || mVlcPlayer.isSeekable() || totalLenMs > 0L;
+        if (!seekable || mSeekVerifyRetriesForSeq >= 2) return;
+        if (totalLenMs > 0L && mPendingStartSeekMs >= totalLenMs - 3000L) return;
+        if (curPtsMs >= 0L && curPtsMs < 5000L) {
+            mSeekVerifyRetriesForSeq++;
+            final long targetSeekMs = mPendingStartSeekMs;
+            final long playSeqSnapshot = mVlcPlaySeq;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer p = mVlcPlayer;
+                if (playSeqSnapshot == mVlcPlaySeq && mVlcActive && p != null && !p.isReleased()) {
+                    try {
+                        mLastPtsWallMs = System.currentTimeMillis();
+                        p.setTime(targetSeekMs);
+                        AppLogger.log("LibVLC", "Verified/re-applied start seek #" + mSeekVerifyRetriesForSeq + " to " + (targetSeekMs / 1000L) + "s");
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+    }
+
+    private static String classifyVlcChapterKind(String chapterName) {
+        if (chapterName == null) return "chapter";
+        String lower = chapterName.trim().toLowerCase(Locale.US);
+        if (lower.matches(".*\\b(recap|previously(\\s+on)?)\\b.*")) {
+            return "recap";
+        }
+        if (lower.matches(".*\\b(preview|next\\s*time|teaser|sneak\\s*peek)\\b.*")) {
+            return "preview";
+        }
+        if (lower.matches(".*\\b(intro|opening(\\s+theme|\\s+credits)?|start\\s+credits|op(\\s*\\d+)?|title\\s*sequence|title\\s*card|cold\\s*open)\\b.*")) {
+            return "intro";
+        }
+        if (lower.matches(".*\\b(credits?|outro|ending|ed(\\s*\\d+)?|end\\s*credits|closing|next\\s*episode)\\b.*")) {
+            return "credits";
+        }
+        return "chapter";
+    }
+
+    private void emitVlcChaptersToJs(long seqSnapshot, long totalLenMs) {
+        if (mWebView == null || !mVlcActive || mVlcPlayer == null || mVlcPlayer.isReleased()) return;
+        if (mChaptersEmittedForSeq == seqSnapshot) return;
+        try {
+            int titleIdx = mVlcPlayer.getTitle();
+            if (titleIdx < 0) titleIdx = 0;
+            MediaPlayer.Chapter[] chapters = mVlcPlayer.getChapters(titleIdx);
+            JSONArray arr = new JSONArray();
+            if (chapters != null) {
+                for (int i = 0; i < chapters.length; i++) {
+                    MediaPlayer.Chapter ch = chapters[i];
+                    if (ch == null) continue;
+                    long startMs = Math.max(0L, ch.timeOffset);
+                    long endMs = ch.duration > 0L
+                        ? (startMs + ch.duration)
+                        : ((i + 1 < chapters.length && chapters[i + 1] != null && chapters[i + 1].timeOffset > startMs)
+                            ? chapters[i + 1].timeOffset
+                            : (totalLenMs > startMs ? totalLenMs : startMs));
+                    JSONObject obj = new JSONObject();
+                    obj.put("index", i);
+                    obj.put("name", ch.name != null ? ch.name : ("Chapter " + (i + 1)));
+                    obj.put("startSec", startMs / 1000.0);
+                    obj.put("endSec", endMs / 1000.0);
+                    obj.put("kind", classifyVlcChapterKind(ch.name));
+                    arr.put(obj);
+                }
+            }
+            if (arr.length() == 0 && mChapterPollRetriesForSeq < 5) {
+                mChapterPollRetriesForSeq++;
+                return;
+            }
+            mChaptersEmittedForSeq = seqSnapshot;
+            final String json = arr.toString();
+            runOnUiThread(() -> {
+                if (mWebView != null && mVlcActive && seqSnapshot == mVlcPlaySeq) {
+                    mWebView.evaluateJavascript("if (window.onNativeVlcChapters) window.onNativeVlcChapters(" + json + ");", null);
+                }
+            });
+        } catch (Exception e) {
+            AppLogger.log("LibVLC", "emitVlcChaptersToJs error: " + e.getMessage());
+        }
     }
 
     private void emitVlcTracksToJs(boolean force) {
@@ -1970,81 +2121,9 @@ public class MainActivity extends Activity {
                             AppLogger.log("AssetServer", "Failed to open asset: " + path + ": " + e.getMessage());
                         }
                     } else if ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())) {
-                        String customUa = uri.getQueryParameter("__ua");
-                        String customRef = uri.getQueryParameter("__ref");
-                        String customHdrs = uri.getQueryParameter("__hdrs");
-                        String proxyFlag = uri.getQueryParameter("__proxy");
-                        boolean hasExplicitProxy = customUa != null || customRef != null || customHdrs != null || "1".equals(proxyFlag);
-                        String uPathLower = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.US) : "";
-                        boolean isStaticImage = uPathLower.endsWith(".png") || uPathLower.endsWith(".jpg")
-                                || uPathLower.endsWith(".jpeg") || uPathLower.endsWith(".gif")
-                                || uPathLower.endsWith(".webp") || uPathLower.endsWith(".svg")
-                                || uPathLower.endsWith(".ico");
-                        boolean shouldProxy = hasExplicitProxy || ("http".equalsIgnoreCase(uri.getScheme()) && !isStaticImage);
-                        if (!shouldProxy) {
-                            return super.shouldInterceptRequest(view, request);
-                        }
-                        // Intercept streams to bypass Mixed Content, CORS, and apply custom stream headers
-                        HttpURLConnection conn = null;
-                        try {
-                            String targetUrl = stripInternalProxyParams(uri.toString());
-                            conn = openProxiedConnection(targetUrl, request, customUa, customRef, customHdrs, 0);
-                            int responseCode = conn.getResponseCode();
-
-                            InputStream rawStream = (responseCode >= 200 && responseCode < 400) ? conn.getInputStream() : conn.getErrorStream();
-                            if (rawStream == null) {
-                                rawStream = new ByteArrayInputStream(new byte[0]);
-                            }
-                            final HttpURLConnection boundConn = conn;
-                            InputStream is = new FilterInputStream(rawStream) {
-                                private boolean closed = false;
-                                @Override
-                                public void close() throws IOException {
-                                    if (!closed) {
-                                        closed = true;
-                                        try {
-                                            super.close();
-                                        } finally {
-                                            try { boundConn.disconnect(); } catch (Exception ignored) {}
-                                        }
-                                    }
-                                }
-                            };
-                            conn = null; // Ownership transferred to FilterInputStream.close()
-
-                            String mime = boundConn.getContentType();
-                            if (mime == null || mime.isEmpty()) {
-                                String uPath = uri.getPath();
-                                if (uPath != null && uPath.endsWith(".m3u8")) mime = "application/vnd.apple.mpegurl";
-                                else if (uPath != null && uPath.endsWith(".ts")) mime = "video/mp2t";
-                                else if (uPath != null && uPath.endsWith(".mp4")) mime = "video/mp4";
-                                else if (uPath != null && uPath.endsWith(".mkv")) mime = "video/x-matroska";
-                                else if (uPath != null && uPath.endsWith(".webm")) mime = "video/webm";
-                                else if (uPath != null && uPath.endsWith(".vtt")) mime = "text/vtt";
-                                else if (uPath != null && uPath.endsWith(".srt")) mime = "text/plain";
-                                else mime = "application/octet-stream";
-                            }
-                            if (mime.contains(";")) {
-                                mime = mime.split(";")[0].trim();
-                            }
-
-                            Map<String, String> headers = new HashMap<>();
-                            headers.put("Access-Control-Allow-Origin", "*");
-                            headers.put("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD");
-                            headers.put("Access-Control-Allow-Headers", "*");
-                            String range = boundConn.getHeaderField("Content-Range");
-                            if (range != null) headers.put("Content-Range", range);
-                            String acceptRanges = boundConn.getHeaderField("Accept-Ranges");
-                            if (acceptRanges != null) headers.put("Accept-Ranges", acceptRanges);
-                            String contentLen = boundConn.getHeaderField("Content-Length");
-                            if (contentLen != null) headers.put("Content-Length", contentLen);
-
-                            return new WebResourceResponse(mime, "UTF-8", responseCode, boundConn.getResponseMessage() != null ? boundConn.getResponseMessage() : "OK", headers, is);
-                        } catch (Exception e) {
-                            if (conn != null) {
-                                try { conn.disconnect(); } catch (Exception ignored) {}
-                            }
-                            AppLogger.log("HttpProxy", "Error proxying stream: " + e.getMessage());
+                        WebResourceResponse proxied = HttpProxyHelper.tryProxyRequest(request, uri);
+                        if (proxied != null) {
+                            return proxied;
                         }
                     }
                 }
@@ -2083,311 +2162,6 @@ public class MainActivity extends Activity {
             }
         });
         attachWebChromeClient();
-    }
-
-    private String stripInternalProxyParams(String rawUrl) {
-        if (rawUrl == null) return "";
-        String cleaned = rawUrl
-            .replaceAll("([?&])__(ua|ref|proxy|hdrs)=[^&]*&?", "$1")
-            .replaceAll("[?&]+$", "");
-        return cleaned;
-    }
-
-    private HttpURLConnection openProxiedConnection(String urlStr, WebResourceRequest request, String customUa, String customRef, String customHdrs, int redirects) throws Exception {
-        if (!isAllowedHttpUrl(urlStr)) {
-            AppLogger.log("Security", "Blocked proxied HTTP connection to disallowed URL: " + urlStr);
-            throw new SecurityException("Blocked disallowed HTTP scheme");
-        }
-        URL streamUrl = new URL(urlStr);
-        HttpURLConnection conn = (HttpURLConnection) streamUrl.openConnection();
-        conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(22000);
-
-        if (request != null && request.getRequestHeaders() != null) {
-            for (Map.Entry<String, String> entry : request.getRequestHeaders().entrySet()) {
-                if (!"Host".equalsIgnoreCase(entry.getKey()) && !"Origin".equalsIgnoreCase(entry.getKey())) {
-                    conn.setRequestProperty(entry.getKey(), entry.getValue());
-                }
-            }
-        }
-        if (customHdrs != null && !customHdrs.isEmpty()) {
-            try {
-                JSONObject hdrObj = new JSONObject(customHdrs);
-                Iterator<String> keys = hdrObj.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    String v = hdrObj.optString(k, "");
-                    if (v != null && !v.isEmpty() && ("Origin".equalsIgnoreCase(k) || "Cookie".equalsIgnoreCase(k)
-                            || "Authorization".equalsIgnoreCase(k) || "User-Agent".equalsIgnoreCase(k)
-                            || "Referer".equalsIgnoreCase(k) || "Range".equalsIgnoreCase(k))) {
-                        conn.setRequestProperty(k, v);
-                    }
-                }
-            } catch (Exception ignored) {}
-        }
-        if (customUa != null && !customUa.isEmpty()) {
-            conn.setRequestProperty("User-Agent", customUa);
-        } else if (conn.getRequestProperty("User-Agent") == null) {
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) VLC/3.5.4");
-        }
-        if (customRef != null && !customRef.isEmpty()) {
-            conn.setRequestProperty("Referer", customRef);
-        }
-
-        int code = conn.getResponseCode();
-        if ((code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
-                || code == 303 || code == 307 || code == 308) && redirects < 5) {
-            String location = conn.getHeaderField("Location");
-            conn.disconnect();
-            if (location != null && !location.isEmpty()) {
-                String nextUrl = new URL(streamUrl, location).toString();
-                if (!isAllowedHttpUrl(nextUrl)) {
-                    AppLogger.log("Security", "Blocked proxy redirect to disallowed URL: " + nextUrl);
-                    throw new SecurityException("Blocked disallowed proxy redirect scheme");
-                }
-                return openProxiedConnection(nextUrl, request, customUa, customRef, customHdrs, redirects + 1);
-            }
-        }
-        return conn;
-    }
-
-    private static long parseXmltvTimestampToEpochSec(String raw) {
-        if (raw == null) return 0;
-        String trimmed = raw.trim();
-        if (trimmed.length() < 12) return 0;
-        try {
-            // Format: YYYYMMDDHHMMSS [+-HHMM] or YYYYMMDDHHMM
-            String digits = trimmed.replaceAll("^(\\d{12,14}).*$", "$1");
-            if (digits.length() < 12) return 0;
-            int y = Integer.parseInt(digits.substring(0, 4));
-            int mo = Integer.parseInt(digits.substring(4, 6)) - 1;
-            int d = Integer.parseInt(digits.substring(6, 8));
-            int h = Integer.parseInt(digits.substring(8, 10));
-            int mi = Integer.parseInt(digits.substring(10, 12));
-            int s = digits.length() >= 14 ? Integer.parseInt(digits.substring(12, 14)) : 0;
-
-            Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US);
-            cal.clear();
-            cal.set(y, mo, d, h, mi, s);
-            long utcMs = cal.getTimeInMillis();
-
-            // Check optional offset e.g. +0530, -04:00, +0000
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("([+-])(\\d{2}):?(\\d{2})$").matcher(trimmed);
-            if (m.find()) {
-                int sign = "+".equals(m.group(1)) ? 1 : -1;
-                int oh = Integer.parseInt(m.group(2));
-                int om = Integer.parseInt(m.group(3));
-                long offsetMs = sign * ((oh * 3600L) + (om * 60L)) * 1000L;
-                utcMs -= offsetMs;
-            }
-            return utcMs / 1000L;
-        } catch (Exception e) {
-            return 0;
-        }
-    }
-
-    private String parseXmltvFeedStreaming(String urlStr, String filterJson) {
-        if (!isAllowedHttpUrl(urlStr)) {
-            AppLogger.log("Security", "Blocked XMLTV fetch with disallowed scheme: " + urlStr);
-            return "";
-        }
-        HttpURLConnection conn = null;
-        try {
-            Set<String> filterTvgIds = new HashSet<>();
-            Set<String> filterTitles = new HashSet<>();
-            long nowSec = System.currentTimeMillis() / 1000L;
-            long windowStart = nowSec - (6 * 3600L);
-            long windowEnd = nowSec + (48 * 3600L);
-            if (filterJson != null && !filterJson.trim().isEmpty()) {
-                try {
-                    JSONObject fObj = new JSONObject(filterJson);
-                    JSONArray idArr = fObj.optJSONArray("tvgIds");
-                    if (idArr != null) {
-                        for (int i = 0; i < idArr.length(); i++) {
-                            String v = idArr.optString(i, "").trim().toLowerCase(Locale.US);
-                            if (!v.isEmpty()) filterTvgIds.add(v);
-                        }
-                    }
-                    JSONArray tArr = fObj.optJSONArray("titles");
-                    if (tArr != null) {
-                        for (int i = 0; i < tArr.length(); i++) {
-                            String v = tArr.optString(i, "").trim().toLowerCase(Locale.US);
-                            if (!v.isEmpty()) filterTitles.add(v);
-                        }
-                    }
-                    if (fObj.optLong("windowStart", 0) > 0) windowStart = fObj.optLong("windowStart");
-                    if (fObj.optLong("windowEnd", 0) > 0) windowEnd = fObj.optLong("windowEnd");
-                } catch (Exception ignored) {}
-            }
-            boolean hasFilter = !filterTvgIds.isEmpty() || !filterTitles.isEmpty();
-
-            URL url = new URL(urlStr.trim());
-            int code = -1;
-            for (int redirects = 0; redirects < 5; redirects++) {
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(30000);
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) StreamSutra/1.2");
-                conn.setRequestProperty("Accept", "*/*");
-                conn.setRequestProperty("Accept-Encoding", "gzip");
-                code = conn.getResponseCode();
-                if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
-                        || code == 303 || code == 307 || code == 308) {
-                    String loc = conn.getHeaderField("Location");
-                    conn.disconnect();
-                    conn = null;
-                    if (loc == null || loc.isEmpty()) break;
-                    url = new URL(url, loc);
-                    if (!isAllowedHttpUrl(url.toString())) {
-                        AppLogger.log("Security", "Blocked XMLTV redirect to disallowed URL: " + url);
-                        return "";
-                    }
-                    continue;
-                }
-                break;
-            }
-            if (conn == null || code < 200 || code >= 400) {
-                AppLogger.log("EPG", "Native XMLTV HTTP " + code + " from: " + urlStr);
-                return "";
-            }
-
-            java.io.PushbackInputStream pbStream = new java.io.PushbackInputStream(conn.getInputStream(), 2);
-            byte[] magic = new byte[2];
-            int readBytes = pbStream.read(magic);
-            if (readBytes > 0) pbStream.unread(magic, 0, readBytes);
-            InputStream inStream = pbStream;
-            if (readBytes == 2 && (magic[0] & 0xFF) == 0x1F && (magic[1] & 0xFF) == 0x8B) {
-                inStream = new java.util.zip.GZIPInputStream(pbStream);
-            }
-
-            XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
-            XmlPullParser parser = factory.newPullParser();
-            parser.setInput(inStream, "UTF-8");
-
-            Map<String, String> chIdToDispName = new HashMap<>();
-            Map<String, List<JSONObject>> epgMap = new HashMap<>();
-            Set<String> matchedChannelIds = new HashSet<>();
-
-            String curChannelId = null;
-            String curDispName = null;
-            String progChannel = null;
-            long progStart = 0;
-            long progStop = 0;
-            String progTitle = null;
-            String progDesc = null;
-            String curTag = null;
-            int totalScanned = 0;
-            int progCount = 0;
-            boolean inChannel = false;
-            boolean inProgramme = false;
-
-            int eventType = parser.getEventType();
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                if (eventType == XmlPullParser.START_TAG) {
-                    String tag = parser.getName();
-                    curTag = tag;
-                    if ("channel".equalsIgnoreCase(tag)) {
-                        inChannel = true;
-                        curChannelId = parser.getAttributeValue(null, "id");
-                        curDispName = null;
-                    } else if ("programme".equalsIgnoreCase(tag)) {
-                        inProgramme = true;
-                        progChannel = parser.getAttributeValue(null, "channel");
-                        progStart = parseXmltvTimestampToEpochSec(parser.getAttributeValue(null, "start"));
-                        progStop = parseXmltvTimestampToEpochSec(parser.getAttributeValue(null, "stop"));
-                        progTitle = null;
-                        progDesc = null;
-                        totalScanned++;
-                    }
-                } else if (eventType == XmlPullParser.TEXT) {
-                    String txt = parser.getText();
-                    if (txt != null && !txt.isEmpty()) {
-                        if (inChannel && "display-name".equalsIgnoreCase(curTag) && curDispName == null) {
-                            curDispName = txt.trim();
-                        } else if (inProgramme) {
-                            if ("title".equalsIgnoreCase(curTag)) {
-                                progTitle = (progTitle == null ? "" : progTitle) + txt;
-                            } else if ("desc".equalsIgnoreCase(curTag)) {
-                                progDesc = (progDesc == null ? "" : progDesc) + txt;
-                            }
-                        }
-                    }
-                } else if (eventType == XmlPullParser.END_TAG) {
-                    String tag = parser.getName();
-                    if ("channel".equalsIgnoreCase(tag)) {
-                        if (curChannelId != null && curDispName != null && !curDispName.isEmpty()) {
-                            String idNorm = curChannelId.trim().toLowerCase(Locale.US);
-                            String nameNorm = curDispName.trim().toLowerCase(Locale.US);
-                            chIdToDispName.put(idNorm, nameNorm);
-                            if (hasFilter && (filterTvgIds.contains(idNorm) || filterTitles.contains(nameNorm))) {
-                                matchedChannelIds.add(idNorm);
-                            }
-                        }
-                        inChannel = false;
-                        curChannelId = null;
-                        curDispName = null;
-                    } else if ("programme".equalsIgnoreCase(tag)) {
-                        if (progChannel != null && progTitle != null && !progTitle.trim().isEmpty()
-                                && progStart > 0 && progStop > progStart
-                                && progStop >= windowStart && progStart <= windowEnd) {
-                            String cidNorm = progChannel.trim().toLowerCase(Locale.US);
-                            String dispNorm = chIdToDispName.get(cidNorm);
-                            boolean keep = !hasFilter || matchedChannelIds.contains(cidNorm)
-                                    || filterTvgIds.contains(cidNorm)
-                                    || (dispNorm != null && filterTitles.contains(dispNorm));
-                            if (keep) {
-                                JSONObject progObj = new JSONObject();
-                                progObj.put("t", progTitle.trim());
-                                if (progDesc != null && !progDesc.trim().isEmpty()) {
-                                    progObj.put("d", progDesc.trim());
-                                }
-                                progObj.put("s", progStart);
-                                progObj.put("e", progStop);
-                                List<JSONObject> bucket = epgMap.get(cidNorm);
-                                if (bucket == null) {
-                                    bucket = new ArrayList<>();
-                                    epgMap.put(cidNorm, bucket);
-                                }
-                                if (bucket.size() < 64) {
-                                    bucket.add(progObj);
-                                    progCount++;
-                                }
-                            }
-                        }
-                        inProgramme = false;
-                        progChannel = null;
-                    }
-                    curTag = null;
-                }
-                eventType = parser.next();
-            }
-
-            JSONObject epgJson = new JSONObject();
-            for (Map.Entry<String, List<JSONObject>> entry : epgMap.entrySet()) {
-                JSONArray arr = new JSONArray(entry.getValue());
-                epgJson.put(entry.getKey(), arr);
-                String dispNorm = chIdToDispName.get(entry.getKey());
-                if (dispNorm != null && !dispNorm.isEmpty() && !epgJson.has(dispNorm)) {
-                    epgJson.put(dispNorm, arr);
-                }
-            }
-
-            JSONObject root = new JSONObject();
-            root.put("epg", epgJson);
-            root.put("progCount", progCount);
-            root.put("totalScanned", totalScanned);
-            AppLogger.log("EPG", "Native XmlPullParser mapped " + progCount + " programs (scanned=" + totalScanned + ") from " + urlStr);
-            return root.toString();
-        } catch (Exception e) {
-            AppLogger.log("EPG", "Native XMLTV parse error: " + e.getMessage());
-            return "";
-        } finally {
-            if (conn != null) {
-                try { conn.disconnect(); } catch (Exception ignored) {}
-            }
-        }
     }
 
     private void attachWebChromeClient() {
@@ -2591,6 +2365,9 @@ public class MainActivity extends Activity {
         boolean inPip = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             inPip = isInPictureInPictureMode();
+        }
+        if (mWebView != null) {
+            mWebView.evaluateJavascript("if (window.flushVodWatchProgress) window.flushVodWatchProgress();", null);
         }
         if (!inPip && !mIsInPiP) {
             stopOpeningWatchdog();
