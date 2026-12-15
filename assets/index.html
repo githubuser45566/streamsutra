@@ -1568,26 +1568,49 @@
                 portal += '/portal.php';
             }
 
+            const magUa = 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3';
+            const buildStalkerHeaders = (tokenVal) => {
+                const hdrs = {
+                    Cookie: `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=UTC`,
+                    'X-User-Agent': 'Model: MAG250; Link: WiFi'
+                };
+                if (tokenVal) hdrs.Authorization = `Bearer ${tokenVal}`;
+                return hdrs;
+            };
+
             showOverlay('Handshaking Stalker Portal...');
             try {
-                const fetchText = async (u) => {
-                    if (window.AndroidBridge && window.AndroidBridge.fetchUrlWithHeaders) {
+                const fetchText = async (u, tokenVal = '') => {
+                    const hdrs = buildStalkerHeaders(tokenVal);
+                    if (window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithRequestHeaders === 'function') {
                         try {
-                            return window.AndroidBridge.fetchUrlWithHeaders(
-                                u,
-                                'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
-                                portal
-                            );
+                            const txt = window.AndroidBridge.fetchUrlWithRequestHeaders(u, magUa, portal, JSON.stringify(hdrs));
+                            if (txt) return txt;
+                        } catch(e) {}
+                    } else if (window.AndroidBridge && window.AndroidBridge.fetchUrlWithHeaders) {
+                        try {
+                            const txt = window.AndroidBridge.fetchUrlWithHeaders(u, magUa, portal);
+                            if (txt) return txt;
                         } catch(e) {}
                     }
-                    const resp = await fetch(u);
+                    const resp = await fetch(u, { headers: hdrs });
                     return resp.ok ? await resp.text() : '';
                 };
 
                 const hsText = await fetchText(`${portal}?type=stb&action=handshake&token=&JsHttpRequest=1-xml`);
                 const hsJson = JSON.parse(hsText || '{}');
                 const token = hsJson?.js?.token || '';
-                const chText = await fetchText(`${portal}?type=itv&action=get_all_channels&JsHttpRequest=1-xml${token ? `&token=${encodeURIComponent(token)}` : ''}`);
+                let genreMap = {};
+                try {
+                    const gText = await fetchText(`${portal}?type=itv&action=get_genres&JsHttpRequest=1-xml`, token);
+                    const gJson = JSON.parse(gText || '{}');
+                    const gList = Array.isArray(gJson?.js) ? gJson.js : (gJson?.js?.data || []);
+                    gList.forEach(g => {
+                        if (g && g.id != null && g.title) genreMap[String(g.id)] = String(g.title);
+                    });
+                } catch(e) {}
+
+                const chText = await fetchText(`${portal}?type=itv&action=get_all_channels&JsHttpRequest=1-xml${token ? `&token=${encodeURIComponent(token)}` : ''}`, token);
                 const chJson = JSON.parse(chText || '{}');
                 const list = chJson?.js?.data || [];
 
@@ -1597,13 +1620,20 @@
 
                 const baseHost = portal.replace(/\/(portal|load)\.php.*$/i, '');
                 allChannels = list.map(ch => {
-                    let cmd = (ch.cmd || '').replace(/^ffrt\s+/i, '').trim();
+                    const rawCmd = String(ch.cmd || '').trim();
+                    let cmd = rawCmd.replace(/^(ffrt\d*|ffmpeg)\s+/i, '').trim();
                     if (cmd && !cmd.startsWith('http')) cmd = `${baseHost}/${cmd.replace(/^\/+/, '')}`;
+                    const hdrBundle = encodeURIComponent(JSON.stringify(buildStalkerHeaders(token)));
+                    const playbackCmd = cmd ? `${cmd}${cmd.includes('?') ? '&' : '?'}__ua=${encodeURIComponent(magUa)}&__hdrs=${hdrBundle}` : '';
                     return {
                         title: ch.name || 'Stalker Channel',
-                        url: cmd,
+                        url: playbackCmd,
+                        rawCmd,
+                        stalkerPortal: portal,
+                        stalkerToken: token,
+                        stalkerMac: mac,
                         logo: ch.logo ? (ch.logo.startsWith('http') ? ch.logo : `${baseHost}/stalker_portal/misc/logos/320/${ch.logo}`) : '',
-                        group: ch.tv_genre_id ? `Stalker #${ch.tv_genre_id}` : 'Stalker Live',
+                        group: (ch.tv_genre_id && genreMap[String(ch.tv_genre_id)]) || (ch.tv_genre_id ? `Stalker #${ch.tv_genre_id}` : 'Stalker Live'),
                         network: 'Stalker Portal',
                         language: 'Live',
                         tvArchive: Number(ch.enable_tv_archive || 0) > 0,
@@ -3217,6 +3247,33 @@
             }
         }
 
+        async function resolveStalkerCreateLink(channel) {
+            if (!channel || !channel.stalkerPortal || !channel.rawCmd) return channel ? channel.url : '';
+            const magUa = 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3';
+            const hdrs = {
+                Cookie: `mac=${encodeURIComponent(channel.stalkerMac || '')}; stb_lang=en; timezone=UTC`,
+                'X-User-Agent': 'Model: MAG250; Link: WiFi'
+            };
+            if (channel.stalkerToken) hdrs.Authorization = `Bearer ${channel.stalkerToken}`;
+            const linkUrl = `${channel.stalkerPortal}?type=itv&action=create_link&cmd=${encodeURIComponent(channel.rawCmd)}&series=&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml`;
+            try {
+                let raw = '';
+                if (window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithRequestHeaders === 'function') {
+                    raw = window.AndroidBridge.fetchUrlWithRequestHeaders(linkUrl, magUa, channel.stalkerPortal, JSON.stringify(hdrs));
+                } else {
+                    const r = await fetch(linkUrl, { headers: hdrs });
+                    if (r && r.ok) raw = await r.text();
+                }
+                const parsed = JSON.parse(raw || '{}');
+                let resolved = String(parsed?.js?.cmd || '').replace(/^(ffrt\d*|ffmpeg)\s+/i, '').trim();
+                if (resolved && /^https?:\/\//i.test(resolved)) {
+                    const hdrBundle = encodeURIComponent(JSON.stringify(hdrs));
+                    return `${resolved}${resolved.includes('?') ? '&' : '?'}__ua=${encodeURIComponent(magUa)}&__hdrs=${hdrBundle}`;
+                }
+            } catch (e) {}
+            return channel.url;
+        }
+
         // Play Stream in Artplayer
         function playChannel(channel) {
             if (!channel) return;
@@ -3311,6 +3368,18 @@
             }
 
             showOverlay('Buffering ' + channel.title + '...');
+            if (channel.stalkerPortal && channel.rawCmd) {
+                resolveStalkerCreateLink(channel).then(resolvedUrl => {
+                    if (currentChannel !== channel) return;
+                    launchArtplayerMedia({
+                        url: resolvedUrl || channel.url,
+                        title: channel.title,
+                        isLive: true,
+                        channel
+                    });
+                });
+                return;
+            }
             launchArtplayerMedia({
                 url: channel.url,
                 title: channel.title,

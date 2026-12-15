@@ -69,8 +69,8 @@
             streams: [
                 {
                     name: 'Open Cinema\n1080p MP4',
-                    title: 'Tears of Steel (HD MP4)\nBlender Foundation CC-BY',
-                    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4'
+                    title: 'Tears of Steel (1080p MP4)\nBlender Foundation CC-BY',
+                    url: 'https://archive.org/download/Tears-of-Steel/tears_of_steel_1080p.mp4'
                 }
             ]
         },
@@ -89,9 +89,9 @@
             cast: ['Halina Reijn', 'Thom Hoffman', 'Blender Foundation'],
             streams: [
                 {
-                    name: 'Open Cinema\n1080p MP4',
-                    title: 'Sintel (HD MP4)\nBlender Foundation CC-BY',
-                    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4'
+                    name: 'Open Cinema\nArchive MP4',
+                    title: 'Sintel (Surround MP4)\nBlender Foundation CC-BY',
+                    url: 'https://archive.org/download/Sintel/sintel-2048-surround_512kb.mp4'
                 }
             ]
         }

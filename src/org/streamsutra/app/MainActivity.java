@@ -182,7 +182,15 @@ public class MainActivity extends Activity {
                 } else {
                     publicLogFile = new File("/sdcard/Download/streamsutra_debug.log");
                 }
-                log("Logger", "=== StreamSutra Logging Initialized (PID: " + android.os.Process.myPid() + ") ===");
+                String verLabel = "unknown";
+                try {
+                    android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+                    if (pi != null) {
+                        long vCode = (Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : pi.versionCode;
+                        verLabel = "v" + (pi.versionName != null ? pi.versionName : "1.4.0") + " (build " + vCode + ")";
+                    }
+                } catch (Exception ignored) {}
+                log("Logger", "=== StreamSutra " + verLabel + " Logging Initialized (PID: " + android.os.Process.myPid() + ") ===");
             } catch (Exception e) {
                 Log.e("StreamSutra", "Logger init error: " + e.getMessage());
             }
@@ -576,6 +584,11 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String fetchUrlWithHeaders(String urlStr, String userAgent, String referer) {
+            return fetchUrlWithRequestHeaders(urlStr, userAgent, referer, null);
+        }
+
+        @JavascriptInterface
+        public String fetchUrlWithRequestHeaders(String urlStr, String userAgent, String referer, String extraHeadersJson) {
             mLastFetchHttpStatus = 0;
             if (!isAllowedHttpUrl(urlStr)) {
                 AppLogger.log("Security", "Blocked fetchUrlWithHeaders with disallowed scheme: " + urlStr);
@@ -586,6 +599,10 @@ public class MainActivity extends Activity {
             try {
                 AppLogger.log("Bridge", "Native fetchUrl starting for: " + urlStr);
                 URL url = new URL(urlStr.trim());
+                org.json.JSONObject extraHdrs = null;
+                if (extraHeadersJson != null && !extraHeadersJson.trim().isEmpty()) {
+                    try { extraHdrs = new org.json.JSONObject(extraHeadersJson); } catch (Exception ignored) {}
+                }
                 int code = -1;
                 for (int redirects = 0; redirects < 6; redirects++) {
                     conn = (HttpURLConnection) url.openConnection();
@@ -595,6 +612,20 @@ public class MainActivity extends Activity {
                     conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty()) ? userAgent : getDefaultHttpUserAgent());
                     if (referer != null && !referer.isEmpty()) {
                         conn.setRequestProperty("Referer", referer);
+                    }
+                    if (extraHdrs != null) {
+                        java.util.Iterator<String> keys = extraHdrs.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            String v = extraHdrs.optString(k, "");
+                            if (k != null && !k.trim().isEmpty() && !v.isEmpty()) {
+                                String cleanK = k.replaceAll("[\\r\\n:]", "").trim();
+                                String cleanV = v.replaceAll("[\\r\\n]", "").trim();
+                                if (!cleanK.isEmpty() && !cleanV.isEmpty()) {
+                                    conn.setRequestProperty(cleanK, cleanV);
+                                }
+                            }
+                        }
                     }
                     conn.setRequestProperty("Accept", "*/*");
                     conn.setRequestProperty("Accept-Encoding", "gzip");
@@ -1114,6 +1145,7 @@ public class MainActivity extends Activity {
                         emitVlcJsEvent("playing", mLastPtsMs, totalLen, false);
                         emitVlcTracksToJs(true);
                         emitVlcChaptersToJs(mVlcPlaySeq, totalLen);
+                        runOnUiThread(this::applyVlcAspectLayout);
                         break;
                     case MediaPlayer.Event.Paused:
                         mVlcIsPlaying = false;
@@ -1197,9 +1229,10 @@ public class MainActivity extends Activity {
         if (mVlcPlayer == null || mVlcTextureView == null) return;
         IVLCVout vout = mVlcPlayer.getVLCVout();
         if (!vout.areViewsAttached()) {
+            mVlcTextureView.setTransform(null);
             vout.setVideoView(mVlcTextureView);
-            int w = mVlcContainer != null ? mVlcContainer.getWidth() : 0;
-            int h = mVlcContainer != null ? mVlcContainer.getHeight() : 0;
+            int w = mVlcTextureView.getWidth() > 0 ? mVlcTextureView.getWidth() : (mVlcContainer != null ? mVlcContainer.getWidth() : 0);
+            int h = mVlcTextureView.getHeight() > 0 ? mVlcTextureView.getHeight() : (mVlcContainer != null ? mVlcContainer.getHeight() : 0);
             if (w > 0 && h > 0) {
                 vout.setWindowSize(w, h);
             }
@@ -1210,6 +1243,10 @@ public class MainActivity extends Activity {
                 mVlcSarDen = sarDen > 0 ? sarDen : 1;
                 runOnUiThread(this::applyVlcAspectLayout);
             });
+            try {
+                mVlcPlayer.setAspectRatio(null);
+                mVlcPlayer.setScale(0f);
+            } catch (Exception ignored) {}
         }
     }
 
@@ -1308,6 +1345,14 @@ public class MainActivity extends Activity {
 
             mVlcVideoW = 0;
             mVlcVideoH = 0;
+            mVlcSarNum = 1;
+            mVlcSarDen = 1;
+            if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
+                try {
+                    mVlcPlayer.setAspectRatio(null);
+                    mVlcPlayer.setScale(0f);
+                } catch (Exception ignored) {}
+            }
             startOpeningWatchdog();
 
             mVlcEngineExecutor.execute(() -> {
@@ -1461,8 +1506,6 @@ public class MainActivity extends Activity {
             lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         }
 
-        int voutW = 0;
-        int voutH = 0;
         if (fullBounds) {
             if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
                     || lp.height != ViewGroup.LayoutParams.MATCH_PARENT
@@ -1474,8 +1517,6 @@ public class MainActivity extends Activity {
                 lp.gravity = Gravity.CENTER;
                 mVlcContainer.setLayoutParams(lp);
             }
-            voutW = mVlcContainer.getWidth();
-            voutH = mVlcContainer.getHeight();
         } else {
             int vw = mWebView.getWidth();
             int vh = mWebView.getHeight();
@@ -1494,57 +1535,62 @@ public class MainActivity extends Activity {
                 lp.gravity = Gravity.TOP | Gravity.START;
                 mVlcContainer.setLayoutParams(lp);
             }
-            voutW = width;
-            voutH = height;
         }
 
-        if (voutW > 0 && voutH > 0 && mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcPlayer.getVLCVout().areViewsAttached()) {
-            mVlcPlayer.getVLCVout().setWindowSize(voutW, voutH);
-        }
         applyVlcAspectLayout();
     }
 
     private void applyVlcAspectLayout() {
         if (mVlcContainer == null || mVlcTextureView == null) return;
-        int cw = mVlcContainer.getWidth();
-        int ch = mVlcContainer.getHeight();
-        if (cw <= 0 || ch <= 0) {
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mVlcContainer.getLayoutParams();
-            if (lp != null && lp.width > 0 && lp.height > 0) {
-                cw = lp.width;
-                ch = lp.height;
-            }
+        FrameLayout.LayoutParams tlp = (FrameLayout.LayoutParams) mVlcTextureView.getLayoutParams();
+        if (tlp == null || tlp.width != ViewGroup.LayoutParams.MATCH_PARENT || tlp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+            tlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
+            );
+            mVlcTextureView.setLayoutParams(tlp);
         }
+        mVlcTextureView.setTransform(null);
+
+        int cw = mVlcTextureView.getWidth() > 0 ? mVlcTextureView.getWidth() : mVlcContainer.getWidth();
+        int ch = mVlcTextureView.getHeight() > 0 ? mVlcTextureView.getHeight() : mVlcContainer.getHeight();
         if (cw <= 0 || ch <= 0) return;
 
-        int targetW = cw;
-        int targetH = ch;
-        if (!"fill".equals(mVlcAspectMode) && mVlcVideoW > 0 && mVlcVideoH > 0) {
-            double sar = (mVlcSarDen > 0) ? ((double) mVlcSarNum / mVlcSarDen) : 1.0;
-            double videoAr = ((double) mVlcVideoW * sar) / mVlcVideoH;
-            double viewAr = (double) cw / ch;
-            if ("cover".equals(mVlcAspectMode)) {
-                if (videoAr > viewAr) {
-                    targetH = ch;
-                    targetW = (int) Math.round(ch * videoAr);
-                } else {
-                    targetW = cw;
-                    targetH = (int) Math.round(cw / videoAr);
+        if (mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcPlayer.getVLCVout().areViewsAttached()) {
+            try {
+                mVlcPlayer.getVLCVout().setWindowSize(cw, ch);
+                if (mIsInPiP || "contain".equals(mVlcAspectMode)) {
+                    mVlcPlayer.setAspectRatio(null);
+                    mVlcPlayer.setScale(0f);
+                } else if ("fill".equals(mVlcAspectMode)) {
+                    mVlcPlayer.setScale(0f);
+                    mVlcPlayer.setAspectRatio(cw + ":" + ch);
+                } else if ("cover".equals(mVlcAspectMode)) {
+                    IMedia.VideoTrack vt = null;
+                    try { vt = mVlcPlayer.getCurrentVideoTrack(); } catch (Exception ignored) {}
+                    int sw = (vt != null && vt.width > 0) ? vt.width : mVlcVideoW;
+                    int sh = (vt != null && vt.height > 0) ? vt.height : mVlcVideoH;
+                    if (sw > 0 && sh > 0) {
+                        if (vt != null && (vt.orientation == 5 || vt.orientation == 6)) {
+                            int tmp = sw;
+                            sw = sh;
+                            sh = tmp;
+                        }
+                        int sNum = (vt != null && vt.sarNum > 0) ? vt.sarNum : mVlcSarNum;
+                        int sDen = (vt != null && vt.sarDen > 0) ? vt.sarDen : mVlcSarDen;
+                        if (sDen > 0 && sNum != sDen) {
+                            sw = Math.max(1, (sw * sNum) / sDen);
+                        }
+                        float videoAr = (float) sw / sh;
+                        float dispAr = (float) cw / ch;
+                        float coverScale = (dispAr >= videoAr) ? ((float) cw / sw) : ((float) ch / sh);
+                        mVlcPlayer.setScale(coverScale);
+                        mVlcPlayer.setAspectRatio(null);
+                    } else {
+                        mVlcPlayer.setAspectRatio(null);
+                        mVlcPlayer.setScale(0f);
+                    }
                 }
-            } else { // "contain"
-                if (videoAr > viewAr) {
-                    targetW = cw;
-                    targetH = (int) Math.round(cw / videoAr);
-                } else {
-                    targetH = ch;
-                    targetW = (int) Math.round(ch * videoAr);
-                }
-            }
-        }
-        FrameLayout.LayoutParams tlp = (FrameLayout.LayoutParams) mVlcTextureView.getLayoutParams();
-        if (tlp == null || tlp.width != targetW || tlp.height != targetH) {
-            tlp = new FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER);
-            mVlcTextureView.setLayoutParams(tlp);
+            } catch (Exception ignored) {}
         }
     }
 
@@ -1969,6 +2015,20 @@ public class MainActivity extends Activity {
                 }
             } else {
                 if (mWebView != null) mWebView.setVisibility(View.VISIBLE);
+                if (mWebView != null) {
+                    mWebView.postDelayed(() -> {
+                        if (mWebView != null) {
+                            mWebView.evaluateJavascript("if (window.syncVlcViewportBounds) window.syncVlcViewportBounds();", null);
+                        }
+                        applyVlcAspectLayout();
+                    }, 80L);
+                    mWebView.postDelayed(() -> {
+                        if (mWebView != null) {
+                            mWebView.evaluateJavascript("if (window.syncVlcViewportBounds) window.syncVlcViewportBounds();", null);
+                        }
+                        applyVlcAspectLayout();
+                    }, 260L);
+                }
             }
         }
         if (mWebView != null) {
@@ -2010,14 +2070,18 @@ public class MainActivity extends Activity {
         mVlcTextureView.setLayoutParams(new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
         ));
+        mVlcTextureView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int w = right - left;
+            int h = bottom - top;
+            if (w > 0 && h > 0 && (w != (oldRight - oldLeft) || h != (oldBottom - oldTop))) {
+                applyVlcAspectLayout();
+            }
+        });
         mVlcContainer.addView(mVlcTextureView);
         mVlcContainer.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int w = right - left;
             int h = bottom - top;
             if (w > 0 && h > 0 && (w != (oldRight - oldLeft) || h != (oldBottom - oldTop))) {
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcPlayer.getVLCVout().areViewsAttached()) {
-                    mVlcPlayer.getVLCVout().setWindowSize(w, h);
-                }
                 applyVlcAspectLayout();
             }
         });

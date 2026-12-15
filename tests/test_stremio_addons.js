@@ -1691,3 +1691,26 @@ test('29. Conservative XMLTV EPG matcher, chunked Live TV rendering, kebab clean
     heroSandbox.renderHeroCarousel(hWrap, wrapMock(), [{ id: 'tt999', title: 'Test Film', type: 'movie', backdrop: 'b.jpg', rating: '8.1', genre: ['Action'] }]);
     assert.ok(hWrap.innerHTML.includes('+ My List'));
 });
+
+test('30. Starter playlist live mirrors, Open Cinema Archive URLs & Stalker MAC/create_link handshake', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const ROOT = path.resolve(__dirname, '..');
+    const m3u = fs.readFileSync(path.join(ROOT, 'assets/playlist.m3u'), 'utf8');
+    const addonsJs = fs.readFileSync(path.join(ROOT, 'assets/stremio_addons.js'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+    const java = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+
+    assert.ok(!m3u.includes('commondatastorage.googleapis.com/gtv-videos-bucket/sample'), 'Replace 403 GCS sample URLs in starter playlist');
+    assert.ok(m3u.includes('https://archive.org/download/Tears-of-Steel/tears_of_steel_1080p.mp4'));
+    assert.ok(m3u.includes('https://archive.org/download/Sintel/sintel-2048-surround_512kb.mp4'));
+    assert.ok(!addonsJs.includes('commondatastorage.googleapis.com/gtv-videos-bucket/sample'), 'Replace 403 GCS sample URLs in Open Cinema');
+    assert.ok(addonsJs.includes('https://archive.org/download/Tears-of-Steel/tears_of_steel_1080p.mp4'));
+
+    assert.ok(java.includes('public String fetchUrlWithRequestHeaders(String urlStr, String userAgent, String referer, String extraHeadersJson)'));
+    assert.ok(java.includes('mVlcTextureView.addOnLayoutChangeListener') && java.includes('mVlcPlayer.setScale(0f)'));
+    assert.ok(java.includes('build ') && java.includes('Logging Initialized (PID:'));
+    assert.ok(html.includes('fetchUrlWithRequestHeaders') && html.includes('resolveStalkerCreateLink'));
+    assert.ok(html.includes('action=get_genres') && html.includes('action=create_link'));
+    assert.ok(html.includes('mac=${encodeURIComponent(mac)}'));
+});
