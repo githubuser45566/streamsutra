@@ -40,7 +40,7 @@ if [ -n "${STREAMSUTRA_KEYSTORE:-}" ]; then
 fi
 
 echo "=========================================================="
-echo "StreamSutra Standalone Android APK Builder (v1.4.0)"
+echo "StreamSutra Standalone Android APK Builder (v1.5.0)"
 echo "Build Mode: ${SIGN_MODE}-signed APK"
 echo "Work Dir  : $APP_DIR"
 echo "=========================================================="
@@ -55,7 +55,7 @@ aapt package -f -m \
 echo "=== STEP 2: Compiling Java with javac ==="
 rm -rf build
 mkdir -p build/classes
-JAVAC_CP="android.jar:libs/libvlc.jar:libs/androidx-annotation.jar"
+JAVAC_CP="android.jar:libs/libvlc.jar:libs/androidx-annotation.jar:libs/androidx-core.jar"
 javac -cp "$JAVAC_CP" -d build/classes src/org/streamsutra/app/*.java
 
 echo "=== STEP 3: Converting bytecode to classes.dex with d8 ==="
@@ -157,7 +157,7 @@ if [ -d "/sdcard/Download" ] && [ -w "/sdcard/Download" ]; then
 fi
 
 echo "=========================================================="
-echo "SUCCESS: StreamSutra v1.4.0 (${SIGN_MODE}-signed APK) verified!"
+echo "SUCCESS: StreamSutra v1.5.0 (${SIGN_MODE}-signed APK) verified!"
 echo "APK Output: $OUT_APK"
 ls -lh "$OUT_APK" /sdcard/Download/StreamSutra/StreamSutra.apk 2>/dev/null || ls -lh "$OUT_APK"
 echo "=========================================================="

@@ -3461,23 +3461,28 @@ body:not(.tab-is-live) #epgNextRow {
 
 .vod-skip-intro-btn {
     position: absolute;
-    right: 14px;
-    bottom: 66px;
-    z-index: 85;
+    right: max(16px, env(safe-area-inset-right, 0px));
+    bottom: 68px;
+    z-index: 300;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 8px 14px;
+    padding: 9px 15px;
     border-radius: 999px;
-    background: rgba(15, 23, 42, 0.88);
+    background: rgba(15, 23, 42, 0.92);
     color: #f8fafc;
-    border: 1.5px solid rgba(56, 189, 248, 0.72);
+    border: 1.5px solid rgba(56, 189, 248, 0.8);
     font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.2px;
     cursor: pointer;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    pointer-events: auto;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
     backdrop-filter: blur(8px);
+}
+.player-container.is-fullscreen .vod-skip-intro-btn {
+    right: max(22px, env(safe-area-inset-right, 0px));
+    bottom: max(76px, calc(env(safe-area-inset-bottom, 0px) + 66px));
 }
 .vod-skip-intro-btn:active {
     transform: scale(0.96);
@@ -3485,20 +3490,25 @@ body:not(.tab-is-live) #epgNextRow {
 
 .vod-next-ep-card {
     position: absolute;
-    right: 14px;
-    bottom: 66px;
-    z-index: 85;
+    right: max(16px, env(safe-area-inset-right, 0px));
+    bottom: 68px;
+    z-index: 300;
     max-width: min(310px, calc(100% - 28px));
     display: flex;
     flex-direction: column;
     gap: 8px;
     padding: 10px 12px;
     border-radius: 12px;
-    background: rgba(12, 17, 30, 0.92);
-    border: 1.5px solid rgba(56, 189, 248, 0.55);
+    background: rgba(12, 17, 30, 0.94);
+    border: 1.5px solid rgba(56, 189, 248, 0.6);
     color: #f8fafc;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+    pointer-events: auto;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.7);
     backdrop-filter: blur(10px);
+}
+.player-container.is-fullscreen .vod-next-ep-card {
+    right: max(22px, env(safe-area-inset-right, 0px));
+    bottom: max(76px, calc(env(safe-area-inset-bottom, 0px) + 66px));
 }
 .vod-next-ep-kicker {
     font-size: 10px;

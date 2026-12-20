@@ -1,0 +1,50 @@
+{
+  "webVersion": "1.5.0",
+  "webBuild": 1,
+  "minNativeVersionCode": 6,
+  "updatedAt": "2026-12-20T01:10:54.474Z",
+  "notes": "v1.5.0: Auto-Skip Intro, source-switch segment retention & in-app OTA/APK updater",
+  "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
+  "files": [
+    {
+      "path": "index.html",
+      "sha256": "70d8f68e8fbc955d04c55635f606ea2f55233abab837fb9a63dc5b661960333c",
+      "bytes": 568968
+    },
+    {
+      "path": "styles/app.css",
+      "sha256": "e9bdb5f89ed91faab70ddad609dbf1957e437d2e2b9373684f861235fb03cdb7",
+      "bytes": 137304
+    },
+    {
+      "path": "stremio_addons.js",
+      "sha256": "2f0f492bb58a73ce574244c8ba0171db3bbce6be3f58b974cfc11571fe7c706f",
+      "bytes": 90359
+    },
+    {
+      "path": "discovery_engine.js",
+      "sha256": "cdebdc26020dc24b56dbc0c8f111a4ef93d8c0f417d59615f9b3dd7cf8ca542b",
+      "bytes": 10213
+    },
+    {
+      "path": "sources_engine.js",
+      "sha256": "370acca88db244710792ff61a6bd93de9ce554b418729ecb8af11f07728c7014",
+      "bytes": 12009
+    },
+    {
+      "path": "tmdb_engine.js",
+      "sha256": "010715a3cdfe4cccd8dbcc7fe43983c37ca29260c4bc19df57d7a97e6aee693e",
+      "bytes": 18386
+    },
+    {
+      "path": "epg_data.js",
+      "sha256": "de4504539c42a4820b81f03645c246a35aa7e6adb2c568acec6f3cfa24b49372",
+      "bytes": 4816
+    },
+    {
+      "path": "playlist.m3u",
+      "sha256": "4fd8f20aa1fb33d528c3aa97953975cac8aa8edc8d94526f2b2e5a32a2ee5961",
+      "bytes": 3822
+    }
+  ]
+}

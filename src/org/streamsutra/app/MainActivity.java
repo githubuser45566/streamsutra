@@ -6,7 +6,9 @@ import android.content.ClipboardManager;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -16,7 +18,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
+import androidx.core.content.FileProvider;
 import android.util.Rational;
 import android.view.Gravity;
 import android.view.TextureView;
@@ -50,6 +54,7 @@ import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
@@ -59,6 +64,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Collections;
 import java.util.zip.GZIPInputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -118,6 +125,7 @@ public class MainActivity extends Activity {
     private volatile int mLastFetchHttpStatus = 0;
     private final ExecutorService mSubtitleExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mVlcEngineExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService mUpdaterExecutor = Executors.newSingleThreadExecutor();
     private volatile long mSubtitleLoadSeq = 0;
     private volatile long mVlcPlaySeq = 0;
     private volatile long mPendingStartSeekMs = 0;
@@ -159,6 +167,23 @@ public class MainActivity extends Activity {
     private long mLastBackTime = 0;
     private boolean mIsInPiP = false;
     private String mPendingStremioUrl = null;
+
+    // =========================================================================
+    // IN-APP OTA WEB ASSET UPDATER & APK INSTALLER STATE
+    // =========================================================================
+    private static final String BUNDLED_WEB_VERSION = "1.5.0";
+    private static final int BUNDLED_WEB_BUILD = 1;
+    private static final String OTA_PREFS_NAME = "streamsutra_ota";
+    private static final String OTA_DEFAULT_MANIFEST_URL = "https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json";
+    private static final String OTA_FALLBACK_MANIFEST_URL = "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/ota_manifest.json";
+    private volatile boolean mOtaActive = false;
+    private volatile String mOtaActiveDirCanonical = "";
+    private volatile Set<String> mOtaServedPaths = Collections.emptySet();
+    private volatile String mActiveWebVersion = BUNDLED_WEB_VERSION;
+    private volatile int mActiveWebBuild = BUNDLED_WEB_BUILD;
+    private volatile File mPendingApkInstallFile = null;
+    private volatile boolean mOtaUpdateInFlight = false;
+    private volatile boolean mApkDownloadInFlight = false;
 
     // =========================================================================
     // PERSISTENT LOGGER SYSTEM FOR TROUBLESHOOTING
@@ -311,6 +336,75 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void enterFullScreen() {
             MainActivity.this.enterFullScreen();
+        }
+
+        @JavascriptInterface
+        public String getAppMetaJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                long vCode = (Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : pi.versionCode;
+                obj.put("versionName", pi.versionName != null ? pi.versionName : BUNDLED_WEB_VERSION);
+                obj.put("versionCode", vCode);
+            } catch (Exception e) {
+                try {
+                    obj.put("versionName", BUNDLED_WEB_VERSION);
+                    obj.put("versionCode", 6);
+                } catch (Exception ignored) {}
+            }
+            try {
+                obj.put("webVersion", mActiveWebVersion);
+                obj.put("webBuild", mActiveWebBuild);
+                obj.put("bundledWebVersion", BUNDLED_WEB_VERSION);
+                obj.put("bundledWebBuild", BUNDLED_WEB_BUILD);
+                obj.put("otaActive", mOtaActive);
+            } catch (Exception ignored) {}
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public void markWebBundleHealthy() {
+            try {
+                SharedPreferences prefs = getSharedPreferences(OTA_PREFS_NAME, MODE_PRIVATE);
+                if (prefs.getInt("boot_fail_count", 0) != 0) {
+                    prefs.edit().putInt("boot_fail_count", 0).apply();
+                }
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void checkAndInstallOtaUpdate(String manifestUrl) {
+            final String targetUrl = (manifestUrl != null && !manifestUrl.trim().isEmpty())
+                ? manifestUrl.trim()
+                : OTA_DEFAULT_MANIFEST_URL;
+            MainActivity.this.startOtaUpdate(targetUrl);
+        }
+
+        @JavascriptInterface
+        public void applyOtaAndReload() {
+            runOnUiThread(() -> {
+                if (mWebView != null) {
+                    AppLogger.log("OTA", "Reloading WebView to apply instant OTA update v" + mActiveWebVersion + " (build " + mActiveWebBuild + ")");
+                    mWebView.clearCache(false);
+                    mWebView.loadUrl("https://streamsutra.app/index.html");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void rollbackOtaUpdate() {
+            MainActivity.this.clearOtaBundle("User/UI triggered rollback");
+            runOnUiThread(() -> {
+                if (mWebView != null) {
+                    mWebView.clearCache(false);
+                    mWebView.loadUrl("https://streamsutra.app/index.html");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallApk(String apkUrl) {
+            MainActivity.this.startApkDownloadAndInstall(apkUrl);
         }
 
         @JavascriptInterface
@@ -2105,9 +2199,528 @@ public class MainActivity extends Activity {
 
         setContentView(root);
 
+        initOtaState();
         initWebView();
         mWebView.loadUrl("https://streamsutra.app/index.html");
         handleIncomingIntent(getIntent());
+    }
+
+    private long getCurrentApkVersionCode() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pi != null) {
+                return (Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : pi.versionCode;
+            }
+        } catch (Exception ignored) {}
+        return 6L;
+    }
+
+    private static String normalizeAssetPath(String rawPath) {
+        if (rawPath == null) return "";
+        String clean = rawPath.replace('\\', '/').trim();
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        if (clean.isEmpty()) return "index.html";
+        if (clean.contains("..") || clean.startsWith(".")) return "";
+        return clean;
+    }
+
+    private static void deleteRecursive(File target) {
+        if (target == null || !target.exists()) return;
+        File[] children = target.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursive(child);
+            }
+        }
+        try { target.delete(); } catch (Exception ignored) {}
+    }
+
+    private static String sha256FileHex(File file) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[16384];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                md.update(buf, 0, n);
+            }
+        }
+        byte[] digest = md.digest();
+        StringBuilder sb = new StringBuilder(digest.length * 2);
+        for (byte b : digest) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private static int compareSemverStrings(String a, String b) {
+        String[] pa = (a != null ? a.replaceFirst("^[vV]", "") : "0").split("\\.");
+        String[] pb = (b != null ? b.replaceFirst("^[vV]", "") : "0").split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int va = 0;
+            int vb = 0;
+            try { if (i < pa.length) va = Integer.parseInt(pa[i].replaceAll("[^0-9].*$", "")); } catch (Exception ignored) {}
+            try { if (i < pb.length) vb = Integer.parseInt(pb[i].replaceAll("[^0-9].*$", "")); } catch (Exception ignored) {}
+            if (va != vb) return Integer.compare(va, vb);
+        }
+        return 0;
+    }
+
+    private void clearOtaBundle(String reason) {
+        AppLogger.log("OTA", "Clearing OTA bundle: " + reason);
+        mOtaActive = false;
+        mOtaServedPaths = Collections.emptySet();
+        mOtaActiveDirCanonical = "";
+        mActiveWebVersion = BUNDLED_WEB_VERSION;
+        mActiveWebBuild = BUNDLED_WEB_BUILD;
+        try {
+            deleteRecursive(new File(getFilesDir(), "ota_active"));
+            deleteRecursive(new File(getFilesDir(), "ota_staging"));
+            getSharedPreferences(OTA_PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean("active", false)
+                .putString("web_version", BUNDLED_WEB_VERSION)
+                .putInt("web_build", BUNDLED_WEB_BUILD)
+                .putInt("boot_fail_count", 0)
+                .apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void initOtaState() {
+        mOtaActive = false;
+        mOtaServedPaths = Collections.emptySet();
+        mActiveWebVersion = BUNDLED_WEB_VERSION;
+        mActiveWebBuild = BUNDLED_WEB_BUILD;
+        try {
+            SharedPreferences prefs = getSharedPreferences(OTA_PREFS_NAME, MODE_PRIVATE);
+            long curApkCode = getCurrentApkVersionCode();
+            long storedApkCode = prefs.getLong("apk_version_code", -1L);
+            if (prefs.getBoolean("active", false)) {
+                if (storedApkCode > 0 && curApkCode > storedApkCode) {
+                    clearOtaBundle("APK upgraded from build " + storedApkCode + " to " + curApkCode);
+                    return;
+                }
+                int fails = prefs.getInt("boot_fail_count", 0);
+                if (fails >= 2) {
+                    clearOtaBundle("Auto-rollback after " + fails + " unhealthy startups");
+                    return;
+                }
+                File activeDir = new File(getFilesDir(), "ota_active");
+                File manifestFile = new File(activeDir, "ota_manifest.json");
+                if (!activeDir.isDirectory() || !manifestFile.isFile()) {
+                    clearOtaBundle("Missing active OTA manifest");
+                    return;
+                }
+                byte[] raw = readBoundedBytes(new FileInputStream(manifestFile), 2 * 1024 * 1024);
+                JSONObject manifest = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                long minNative = manifest.optLong("minNativeVersionCode", 1L);
+                if (minNative > curApkCode) {
+                    clearOtaBundle("Active OTA requires newer native build " + minNative);
+                    return;
+                }
+                JSONArray files = manifest.optJSONArray("files");
+                Set<String> served = new HashSet<>();
+                String canonicalRoot = activeDir.getCanonicalPath();
+                boolean allPresent = files != null && files.length() > 0;
+                if (allPresent) {
+                    for (int i = 0; i < files.length(); i++) {
+                        JSONObject entry = files.optJSONObject(i);
+                        String p = normalizeAssetPath(entry != null ? entry.optString("path", "") : "");
+                        if (p.isEmpty()) {
+                            allPresent = false;
+                            break;
+                        }
+                        File f = new File(activeDir, p);
+                        if (!f.isFile() || f.length() <= 0 || !f.getCanonicalPath().startsWith(canonicalRoot + File.separator)) {
+                            allPresent = false;
+                            break;
+                        }
+                        served.add(p);
+                    }
+                }
+                if (!allPresent || !served.contains("index.html")) {
+                    clearOtaBundle("Incomplete OTA file set");
+                    return;
+                }
+                prefs.edit().putInt("boot_fail_count", fails + 1).apply();
+                mOtaActiveDirCanonical = canonicalRoot;
+                mOtaServedPaths = Collections.unmodifiableSet(served);
+                mActiveWebVersion = manifest.optString("webVersion", BUNDLED_WEB_VERSION);
+                mActiveWebBuild = manifest.optInt("webBuild", BUNDLED_WEB_BUILD);
+                mOtaActive = true;
+                AppLogger.log("OTA", "Serving verified OTA web bundle v" + mActiveWebVersion + " (build " + mActiveWebBuild + ", " + served.size() + " files)");
+            }
+        } catch (Exception e) {
+            clearOtaBundle("Startup OTA check exception: " + e.getMessage());
+        }
+    }
+
+    private void emitOtaProgressToJs(String state, String payloadJson) {
+        if (mWebView == null) return;
+        final String safeState = (state != null ? state : "error").replace("'", "");
+        final String json = (payloadJson != null && !payloadJson.isEmpty()) ? payloadJson : "{}";
+        runOnUiThread(() -> {
+            if (mWebView != null) {
+                mWebView.evaluateJavascript("if (window.onOtaUpdateProgress) window.onOtaUpdateProgress('" + safeState + "', " + json + ");", null);
+            }
+        });
+    }
+
+    private void emitApkProgressToJs(int pct, String status, String msg) {
+        if (mWebView == null) return;
+        final String safeStatus = (status != null ? status : "error").replace("'", "");
+        final String safeMsg = (msg != null ? msg : "")
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", " ")
+            .replace("\r", " ");
+        runOnUiThread(() -> {
+            if (mWebView != null) {
+                mWebView.evaluateJavascript("if (window.onApkUpdateProgress) window.onApkUpdateProgress(" + pct + ", '" + safeStatus + "', '" + safeMsg + "');", null);
+            }
+        });
+    }
+
+    private static boolean isAllowedHttpsUpdateUrl(String urlStr) {
+        if (urlStr == null) return false;
+        String trimmed = urlStr.trim();
+        if (!trimmed.toLowerCase(Locale.US).startsWith("https://")) return false;
+        try {
+            Uri parsed = Uri.parse(trimmed);
+            return parsed != null && parsed.getHost() != null && !parsed.getHost().trim().isEmpty();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String httpGetTextWithRedirects(String urlStr, String acceptHeader, int maxBytes) throws Exception {
+        if (!isAllowedHttpsUpdateUrl(urlStr)) {
+            throw new IOException("Blocked non-HTTPS update URL: " + urlStr);
+        }
+        HttpURLConnection conn = null;
+        try {
+            String cur = urlStr;
+            for (int hop = 0; hop < 4; hop++) {
+                conn = (HttpURLConnection) new URL(cur).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(20000);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", getDefaultHttpUserAgent());
+                conn.setRequestProperty("Cache-Control", "no-cache");
+                if (acceptHeader != null) conn.setRequestProperty("Accept", acceptHeader);
+                int code = conn.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect");
+                    cur = new URL(new URL(cur), loc).toString();
+                    if (!cur.toLowerCase(Locale.US).startsWith("https://")) {
+                        throw new IOException("Blocked non-HTTPS redirect");
+                    }
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    throw new IOException("HTTP " + code);
+                }
+                byte[] bytes = readBoundedBytes(conn.getInputStream(), maxBytes);
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
+            throw new IOException("Too many redirects");
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private void downloadHttpsToFile(String urlStr, File destFile, int maxBytes) throws Exception {
+        if (!isAllowedHttpsUpdateUrl(urlStr)) {
+            throw new IOException("Blocked non-HTTPS asset URL");
+        }
+        File parent = destFile.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        HttpURLConnection conn = null;
+        try {
+            String cur = urlStr;
+            for (int hop = 0; hop < 4; hop++) {
+                conn = (HttpURLConnection) new URL(cur).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(30000);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", getDefaultHttpUserAgent());
+                conn.setRequestProperty("Cache-Control", "no-cache");
+                int code = conn.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect");
+                    cur = new URL(new URL(cur), loc).toString();
+                    if (!cur.toLowerCase(Locale.US).startsWith("https://")) {
+                        throw new IOException("Blocked non-HTTPS redirect");
+                    }
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    throw new IOException("HTTP " + code + " for " + destFile.getName());
+                }
+                byte[] buf = new byte[16384];
+                int total = 0;
+                try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(destFile, false)) {
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > maxBytes) {
+                            throw new IOException("File exceeds size limit: " + destFile.getName());
+                        }
+                        fos.write(buf, 0, n);
+                    }
+                    fos.getFD().sync();
+                }
+                return;
+            }
+            throw new IOException("Too many redirects");
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private void startOtaUpdate(String manifestUrl) {
+        if (mOtaUpdateInFlight) return;
+        mOtaUpdateInFlight = true;
+        emitOtaProgressToJs("checking", "{}");
+        mUpdaterExecutor.execute(() -> {
+            File stagingDir = new File(getFilesDir(), "ota_staging");
+            try {
+                String rawJson;
+                try {
+                    rawJson = httpGetTextWithRedirects(manifestUrl, "application/vnd.github.raw, application/json", 2 * 1024 * 1024);
+                } catch (Exception primaryErr) {
+                    if (!manifestUrl.equals(OTA_FALLBACK_MANIFEST_URL)) {
+                        rawJson = httpGetTextWithRedirects(OTA_FALLBACK_MANIFEST_URL + "?t=" + System.currentTimeMillis(), "application/json", 2 * 1024 * 1024);
+                    } else {
+                        throw primaryErr;
+                    }
+                }
+                JSONObject manifest = new JSONObject(rawJson);
+                String remoteVer = manifest.optString("webVersion", "");
+                int remoteBuild = manifest.optInt("webBuild", 0);
+                long minNative = manifest.optLong("minNativeVersionCode", 1L);
+                long curNative = getCurrentApkVersionCode();
+                if (remoteVer.isEmpty() || remoteBuild <= 0) {
+                    throw new IOException("Invalid OTA manifest metadata");
+                }
+                if (minNative > curNative) {
+                    emitOtaProgressToJs("requires_apk", manifest.toString());
+                    return;
+                }
+                boolean isNewer = (remoteBuild > mActiveWebBuild)
+                    || (remoteBuild == mActiveWebBuild && compareSemverStrings(remoteVer, mActiveWebVersion) > 0);
+                if (!isNewer) {
+                    emitOtaProgressToJs("up_to_date", manifest.toString());
+                    return;
+                }
+
+                String baseRaw = manifest.optString("baseRawUrl", "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/");
+                if (!baseRaw.endsWith("/")) baseRaw += "/";
+                JSONArray files = manifest.optJSONArray("files");
+                if (files == null || files.length() == 0) {
+                    throw new IOException("Empty OTA manifest file list");
+                }
+
+                deleteRecursive(stagingDir);
+                stagingDir.mkdirs();
+                String stagingCanonical = stagingDir.getCanonicalPath();
+                Set<String> downloadedPaths = new HashSet<>();
+
+                for (int i = 0; i < files.length(); i++) {
+                    JSONObject entry = files.optJSONObject(i);
+                    String relPath = normalizeAssetPath(entry != null ? entry.optString("path", "") : "");
+                    String expectedSha = entry != null ? entry.optString("sha256", "").toLowerCase(Locale.US).trim() : "";
+                    if (relPath.isEmpty() || expectedSha.length() != 64) {
+                        throw new IOException("Invalid file entry in OTA manifest");
+                    }
+                    File dest = new File(stagingDir, relPath);
+                    if (!dest.getCanonicalPath().startsWith(stagingCanonical + File.separator)) {
+                        throw new IOException("Invalid destination path: " + relPath);
+                    }
+                    JSONObject prog = new JSONObject();
+                    prog.put("current", i + 1);
+                    prog.put("total", files.length());
+                    prog.put("file", relPath);
+                    prog.put("webVersion", remoteVer);
+                    emitOtaProgressToJs("downloading", prog.toString());
+
+                    String fileUrl = baseRaw + relPath + "?v=" + remoteBuild;
+                    downloadHttpsToFile(fileUrl, dest, 12 * 1024 * 1024);
+                    String actualSha = sha256FileHex(dest);
+                    if (!actualSha.equals(expectedSha)) {
+                        throw new IOException("Checksum mismatch for " + relPath);
+                    }
+                    downloadedPaths.add(relPath);
+                }
+
+                try (FileOutputStream mfOut = new FileOutputStream(new File(stagingDir, "ota_manifest.json"), false)) {
+                    mfOut.write(rawJson.getBytes(StandardCharsets.UTF_8));
+                    mfOut.getFD().sync();
+                }
+
+                File activeDir = new File(getFilesDir(), "ota_active");
+                File oldDir = new File(getFilesDir(), "ota_old");
+                deleteRecursive(oldDir);
+                if (activeDir.exists() && !activeDir.renameTo(oldDir)) {
+                    deleteRecursive(activeDir);
+                }
+                if (!stagingDir.renameTo(activeDir)) {
+                    throw new IOException("Failed to activate staged OTA bundle");
+                }
+                deleteRecursive(oldDir);
+
+                mOtaActiveDirCanonical = activeDir.getCanonicalPath();
+                mOtaServedPaths = Collections.unmodifiableSet(downloadedPaths);
+                mActiveWebVersion = remoteVer;
+                mActiveWebBuild = remoteBuild;
+                mOtaActive = true;
+
+                getSharedPreferences(OTA_PREFS_NAME, MODE_PRIVATE).edit()
+                    .putBoolean("active", true)
+                    .putString("web_version", remoteVer)
+                    .putInt("web_build", remoteBuild)
+                    .putLong("apk_version_code", curNative)
+                    .putInt("boot_fail_count", 0)
+                    .apply();
+
+                AppLogger.log("OTA", "Installed instant OTA bundle v" + remoteVer + " (build " + remoteBuild + ")");
+                emitOtaProgressToJs("ready", manifest.toString());
+            } catch (Exception e) {
+                deleteRecursive(stagingDir);
+                AppLogger.log("OTA", "OTA update error: " + e.getMessage());
+                JSONObject errObj = new JSONObject();
+                try { errObj.put("message", e.getMessage() != null ? e.getMessage() : "OTA update failed"); } catch (Exception ignored) {}
+                emitOtaProgressToJs("error", errObj.toString());
+            } finally {
+                mOtaUpdateInFlight = false;
+            }
+        });
+    }
+
+    private void startApkDownloadAndInstall(String apkUrl) {
+        if (mApkDownloadInFlight) return;
+        if (!isAllowedHttpsUpdateUrl(apkUrl)) {
+            emitApkProgressToJs(0, "error", "Blocked invalid APK update URL");
+            return;
+        }
+        mApkDownloadInFlight = true;
+        emitApkProgressToJs(0, "downloading", "Starting APK download...");
+        mUpdaterExecutor.execute(() -> {
+            File outDir = new File(getCacheDir(), "updates");
+            File outFile = new File(outDir, "StreamSutra-update.apk");
+            File tmpFile = new File(outDir, "StreamSutra-update.apk.part");
+            HttpURLConnection conn = null;
+            try {
+                if (!outDir.exists()) outDir.mkdirs();
+                if (tmpFile.exists()) tmpFile.delete();
+                String cur = apkUrl;
+                for (int hop = 0; hop < 5; hop++) {
+                    conn = (HttpURLConnection) new URL(cur).openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(60000);
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestProperty("User-Agent", getDefaultHttpUserAgent());
+                    int code = conn.getResponseCode();
+                    if (code >= 300 && code < 400) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (loc == null || loc.isEmpty()) throw new IOException("Empty APK redirect");
+                        cur = new URL(new URL(cur), loc).toString();
+                        if (!cur.toLowerCase(Locale.US).startsWith("https://")) {
+                            throw new IOException("Blocked non-HTTPS APK redirect");
+                        }
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) {
+                        throw new IOException("HTTP " + code);
+                    }
+                    long contentLength = conn.getContentLengthLong();
+                    byte[] buf = new byte[32768];
+                    long total = 0;
+                    int lastPct = -1;
+                    try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(tmpFile, false)) {
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            total += n;
+                            if (total > 120L * 1024L * 1024L) {
+                                throw new IOException("APK exceeds max allowed size");
+                            }
+                            fos.write(buf, 0, n);
+                            if (contentLength > 0) {
+                                int pct = (int) Math.min(99L, (total * 100L) / contentLength);
+                                if (pct >= lastPct + 5) {
+                                    lastPct = pct;
+                                    emitApkProgressToJs(pct, "downloading", "Downloading APK (" + pct + "%)...");
+                                }
+                            }
+                        }
+                        fos.getFD().sync();
+                    }
+                    if (total < 512 * 1024) {
+                        throw new IOException("Downloaded APK is unexpectedly small");
+                    }
+                    byte[] magic = new byte[2];
+                    try (FileInputStream checkFis = new FileInputStream(tmpFile)) {
+                        if (checkFis.read(magic) != 2 || magic[0] != 0x50 || magic[1] != 0x4B) {
+                            throw new IOException("Downloaded file is not a valid APK");
+                        }
+                    }
+                    if (outFile.exists()) outFile.delete();
+                    if (!tmpFile.renameTo(outFile)) {
+                        throw new IOException("Failed to finalize downloaded APK");
+                    }
+                    emitApkProgressToJs(100, "downloaded", "Opening Android installer...");
+                    runOnUiThread(() -> launchApkInstaller(outFile));
+                    return;
+                }
+                throw new IOException("Too many redirects");
+            } catch (Exception e) {
+                try { if (tmpFile.exists()) tmpFile.delete(); } catch (Exception ignored) {}
+                AppLogger.log("Updater", "APK download failed: " + e.getMessage());
+                emitApkProgressToJs(0, "error", e.getMessage() != null ? e.getMessage() : "Download failed");
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                }
+                mApkDownloadInFlight = false;
+            }
+        });
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        if (apkFile == null || !apkFile.isFile()) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                mPendingApkInstallFile = apkFile;
+                Toast.makeText(this, "Enable 'Install unknown apps' for StreamSutra, then return to install.", Toast.LENGTH_LONG).show();
+                Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                startActivity(permIntent);
+                return;
+            }
+            mPendingApkInstallFile = null;
+            Uri apkUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(installIntent);
+            AppLogger.log("Updater", "Launched Android package installer for " + apkFile.getName());
+        } catch (Exception e) {
+            AppLogger.log("Updater", "Failed to launch APK installer: " + e.getMessage());
+            Toast.makeText(this, "Installer error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
@@ -2162,27 +2775,38 @@ public class MainActivity extends Activity {
                 if (request != null && request.getUrl() != null) {
                     Uri uri = request.getUrl();
                     if ("streamsutra.app".equals(uri.getHost())) {
-                        String path = uri.getPath();
-                        if (path == null || path.equals("/") || path.isEmpty()) {
-                            path = "index.html";
-                        } else if (path.startsWith("/")) {
-                            path = path.substring(1);
-                        }
-                        try {
-                            InputStream is = getAssets().open(path);
+                        String path = normalizeAssetPath(uri.getPath());
+                        if (!path.isEmpty()) {
                             String mime = "text/html";
                             if (path.endsWith(".js")) mime = "application/javascript";
                             else if (path.endsWith(".css")) mime = "text/css";
                             else if (path.endsWith(".json")) mime = "application/json";
                             else if (path.endsWith(".png")) mime = "image/png";
+                            else if (path.endsWith(".svg")) mime = "image/svg+xml";
                             else if (path.endsWith(".m3u")) mime = "audio/x-mpegurl";
+                            else if (path.endsWith(".wasm")) mime = "application/wasm";
 
                             Map<String, String> headers = new HashMap<>();
                             headers.put("Access-Control-Allow-Origin", "*");
                             headers.put("Access-Control-Allow-Methods", "GET, OPTIONS");
-                            return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, is);
-                        } catch (Exception e) {
-                            AppLogger.log("AssetServer", "Failed to open asset: " + path + ": " + e.getMessage());
+                            headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+
+                            if (mOtaActive && mOtaServedPaths.contains(path)) {
+                                try {
+                                    File otaFile = new File(new File(getFilesDir(), "ota_active"), path);
+                                    if (otaFile.isFile() && otaFile.getCanonicalPath().startsWith(mOtaActiveDirCanonical + File.separator)) {
+                                        return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, new FileInputStream(otaFile));
+                                    }
+                                } catch (Exception otaErr) {
+                                    AppLogger.log("OTA", "OTA read fallback for " + path + ": " + otaErr.getMessage());
+                                }
+                            }
+                            try {
+                                InputStream is = getAssets().open(path);
+                                return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, is);
+                            } catch (Exception e) {
+                                AppLogger.log("AssetServer", "Failed to open asset: " + path + ": " + e.getMessage());
+                            }
                         }
                     } else if ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())) {
                         WebResourceResponse proxied = HttpProxyHelper.tryProxyRequest(request, uri);
@@ -2526,6 +3150,13 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         AppLogger.log("Lifecycle", "onResume");
+        if (mPendingApkInstallFile != null && mPendingApkInstallFile.isFile()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                final File pendingApk = mPendingApkInstallFile;
+                mPendingApkInstallFile = null;
+                runOnUiThread(() -> launchApkInstaller(pendingApk));
+            }
+        }
         if (mWebView != null) {
             mWebView.setVisibility(View.VISIBLE);
             mWebView.onResume();

@@ -1323,8 +1323,8 @@ test('26. No startup auto-play, keep playing across Back navigation, duplicate/w
     assert.ok(!html.includes('Stopping active VOD playback inside Movies tab'));
     assert.ok(!html.includes('Stopping active VOD playback inside Series tab'));
     assert.ok(!html.includes('Stopping active stream playback and restoring channel'));
-    assert.ok(/\.vod-skip-intro-btn\s*\{[\s\S]*?z-index:\s*85/.test(html), 'Skip Intro button sits above Artplayer mask/bottom controls');
-    assert.ok(/\.vod-next-ep-card\s*\{[\s\S]*?z-index:\s*85/.test(html), 'Next Episode card sits above Artplayer mask/bottom controls');
+    assert.ok(/\.vod-skip-intro-btn\s*\{[\s\S]*?z-index:\s*300/.test(html), 'Skip Intro button sits above Artplayer mask/bottom/loading controls');
+    assert.ok(/\.vod-next-ep-card\s*\{[\s\S]*?z-index:\s*300/.test(html), 'Next Episode card sits above Artplayer mask/bottom/loading controls');
     assert.ok(/attachContinueCardEvents[\s\S]*?if\s*\(histItem\.type\s*===\s*'series'\)\s*\{\s*openDetailModal\(histItem\);/s.test(html), 'Continue Watching series opens Detail modal');
     assert.ok(/attachContinueCardEvents[\s\S]*?autoSameSource:\s*Boolean\(prefSource\)/.test(html));
     assert.ok(html.includes('id="detailPlayProgress"') && html.includes('id="detailWatchFromStartBtn"'), 'Hotstar-style Resume progress bar & Watch from Beginning button present');
@@ -1332,8 +1332,8 @@ test('26. No startup auto-play, keep playing across Back navigation, duplicate/w
     assert.ok(/\.rail-header\s*\{[\s\S]*?flex-wrap:\s*nowrap;/.test(html), '.rail-header aligns badge inline without wrapping');
     assert.ok(javaSrc.includes('mSeekVerifyRetriesForSeq'));
     assert.ok(javaSrc.includes('maybeRetryPendingStartSeek'));
-    assert.ok(manifestXml.includes('android:versionCode="5"'));
-    assert.ok(manifestXml.includes('android:versionName="1.4.0"'));
+    assert.ok(manifestXml.includes('android:versionCode="6"'));
+    assert.ok(manifestXml.includes('android:versionName="1.5.0"'));
 });
 
 test('27. TheIntroDB v4 integration resolves intro/recap/preview/credits, handles 404/429 & feeds VOD overlays', async () => {
@@ -1713,4 +1713,114 @@ test('30. Starter playlist live mirrors, Open Cinema Archive URLs & Stalker MAC/
     assert.ok(html.includes('fetchUrlWithRequestHeaders') && html.includes('resolveStalkerCreateLink'));
     assert.ok(html.includes('action=get_genres') && html.includes('action=create_link'));
     assert.ok(html.includes('mac=${encodeURIComponent(mac)}'));
+});
+
+test('31. Skip Intro auto-skip countdown, Bad Monkey tt15203646 preservation across server switch & elevated z-index', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const ROOT = path.resolve(__dirname, '..');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+    const css = fs.readFileSync(path.join(ROOT, 'assets/styles/app.css'), 'utf8');
+    const StremioAddons = require('../assets/stremio_addons.js');
+
+    // Exact TheIntroDB v4 shape for tt15203646:S1E1 (intro 265.489s-325.505s, open-ended credits)
+    const parsedSegments = StremioAddons.parseTidbSegments({
+        intro: [{ start_ms: 265489, end_ms: 325505 }],
+        credits: [{ start_ms: 3343960, end_ms: null }]
+    });
+    assert.strictEqual(parsedSegments.length, 2);
+    assert.strictEqual(parsedSegments[0].kind, 'intro');
+    assert.strictEqual(parsedSegments[1].kind, 'credits');
+    assert.strictEqual(parsedSegments[1].endSec, null);
+
+    // Server-bar switching & reconnect preserve/reload TheIntroDB segments, CSS sits above Artplayer layers
+    assert.ok(/resetVodSkipOverlays\(opts\s*=\s*\{\}\)/.test(html));
+    assert.ok(/shouldPreserveTidb[\s\S]*resetVodSkipOverlays\(\{ preserveTidb: shouldPreserveTidb \}\)/.test(html));
+    assert.ok(/list\.querySelectorAll\('\.server-chip\[data-idx\]'\)\.forEach[\s\S]*loadIntroDbSegmentsForSession\(session, streamResolutionSeq\)/.test(html));
+    assert.ok(/\.vod-skip-intro-btn[\s\S]*z-index:\s*300;/m.test(css));
+
+    const vodMatch = html.match(/window\.__vodChapters = \[\];[\s\S]*?function handleVodVideoEnded\(\) \{[\s\S]*?\n\s{8}\}/);
+    assert.ok(vodMatch);
+    const makeEl = () => ({ style: { display: 'none' }, textContent: '', onclick: null });
+    const dom = {
+        vodSkipIntroBtn: makeEl(),
+        vodNextEpisodeCard: makeEl(),
+        vodNextEpKicker: makeEl(),
+        vodNextEpTitle: makeEl(),
+        vodNextEpSub: makeEl(),
+        vodNextEpPlayBtn: makeEl(),
+        vodNextEpDismissBtn: makeEl()
+    };
+    let lastSeekSec = -1;
+    let intervalFn = null;
+    const sandbox = {
+        localStorage: { getItem: () => null, setItem: () => {} },
+        document: { body: { classList: { contains: () => false } }, getElementById: (id) => dom[id] || null },
+        window: {
+            __vlcNativeState: { active: true, time: 270, duration: 3400, paused: false },
+            AndroidBridge: { vlcSeekMs: (ms) => { lastSeekSec = Math.round(ms / 1000); } }
+        },
+        art: null,
+        video: null,
+        activeStreamSession: { params: { type: 'series', season: 1, episode: 1, item: { id: 'tt15203646', imdbId: 'tt15203646', type: 'series', title: 'Bad Monkey' } } },
+        resolveNextSeriesEpisode: () => ({ season: 1, episode: 2, episodeTitle: 'Ep 2' }),
+        setInterval: (fn) => { intervalFn = fn; return 42; },
+        clearInterval: () => { intervalFn = null; },
+        showAspectToast: () => {}
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(vodMatch[0], sandbox);
+    sandbox.window.__tidbSegments = parsedSegments;
+    sandbox.window.__tidbSessionKey = sandbox.getTidbSessionCacheKey(sandbox.activeStreamSession);
+    sandbox.window.__tidbState = 'loaded';
+
+    // Reset with preserveTidb retains loaded segments
+    sandbox.resetVodSkipOverlays({ preserveTidb: true });
+    assert.strictEqual(sandbox.window.__tidbSegments.length, 2, 'Source switch preserves loaded TheIntroDB segments');
+
+    // Entering intro at 270s with Auto-Skip & Next ON starts 3s countdown and auto-seeks past 325.505s -> 326s
+    sandbox.updateVodSkipOverlays(270, 3400);
+    assert.strictEqual(dom.vodSkipIntroBtn.style.display, 'inline-flex');
+    assert.ok(dom.vodSkipIntroBtn.textContent.includes('Skipping Intro (3s)'), `Unexpected label: ${dom.vodSkipIntroBtn.textContent}`);
+    assert.strictEqual(typeof intervalFn, 'function');
+    intervalFn();
+    intervalFn();
+    intervalFn();
+    assert.strictEqual(lastSeekSec, 326, 'Auto-skip seeks cleanly past fractional end_ms=325505');
+    assert.strictEqual(dom.vodSkipIntroBtn.style.display, 'none');
+
+    // Open-ended credits at 3350s displays Next Episode card cleanly
+    sandbox.updateVodSkipOverlays(3350, 3400);
+    assert.strictEqual(dom.vodNextEpisodeCard.style.display, 'flex');
+});
+
+test('32. In-app OTA manifest integrity, boot watchdog & FileProvider APK installer hooks', () => {
+    const crypto = require('node:crypto');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+    const manifestPath = path.join(ROOT, 'assets/ota_manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const manifestText = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
+    const filePathsXml = fs.readFileSync(path.join(ROOT, 'res/xml/file_paths.xml'), 'utf8');
+    const java = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+
+    assert.ok(manifest.webVersion && Number.isInteger(manifest.webBuild) && manifest.webBuild >= 1);
+    assert.ok(Array.isArray(manifest.files) && manifest.files.some(f => f.path === 'index.html'));
+    for (const entry of manifest.files) {
+        const abs = path.join(ROOT, 'assets', entry.path);
+        const buf = fs.readFileSync(abs);
+        const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+        assert.strictEqual(actualSha, entry.sha256, `OTA manifest sha256 mismatch for ${entry.path}`);
+        assert.strictEqual(buf.length, entry.bytes, `OTA manifest byte size mismatch for ${entry.path}`);
+    }
+
+    assert.ok(manifestText.includes('android.permission.REQUEST_INSTALL_PACKAGES'));
+    assert.ok(manifestText.includes('androidx.core.content.FileProvider') && filePathsXml.includes('apk_updates'));
+    assert.ok(java.includes('public void checkAndInstallOtaUpdate(') && java.includes('public void applyOtaAndReload('));
+    assert.ok(java.includes('public void markWebBundleHealthy()') && java.includes('public void downloadAndInstallApk('));
+    assert.ok(java.includes('sha256FileHex(') && java.includes('boot_fail_count'));
+    assert.ok(html.includes('markWebBundleHealthy()') && html.includes('window.onOtaUpdateProgress') && html.includes('window.onApkUpdateProgress'));
 });

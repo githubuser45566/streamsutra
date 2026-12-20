@@ -80,7 +80,7 @@
                     <div class="top-menu-divider"></div>
                     <button id="openLogBtn" class="top-menu-item"><span>📋 Diagnostic Logs</span></button>
                     <button id="openFeedbackMenuBtn" class="top-menu-item"><span>🐞 Report Bug / Feedback</span></button>
-                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted">v1.4.0</span></button>
+                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.0</span></button>
                 </div>
             </div>
         </div>
@@ -784,7 +784,7 @@
             <div class="modal-header">
                 <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
                     <span>✨ About StreamSutra</span>
-                    <span style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.4.0</span>
+                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.0</span>
                 </div>
                 <button class="modal-close-btn" id="closeChangelogBtn">✕</button>
             </div>
@@ -806,11 +806,24 @@
                     </ul>
                 </div>
 
-                <!-- StreamSutra v1.4.0 Entry -->
+                <!-- StreamSutra v1.5.0 Entry -->
                 <div class="changelog-card active">
                     <div class="changelog-header">
-                        <span class="changelog-ver">StreamSutra v1.4.0</span>
+                        <span class="changelog-ver">StreamSutra v1.5.0</span>
                         <span class="changelog-tag tag-latest">LATEST UPDATE</span>
+                        <span class="changelog-date">Dec 2026</span>
+                    </div>
+                    <ul class="changelog-list">
+                        <li><strong>Instant In-App OTA Updates &amp; APK Installer:</strong> UI, Skip Intro, discovery, and Stremio addon updates download and apply directly inside StreamSutra without rebuilding or sideloading APKs every time—plus native in-app APK updates when required.</li>
+                        <li><strong>Reliable Auto-Skip Intro &amp; Source Retention:</strong> Honors <em>Auto-Skip &amp; Next</em> with a live 3s countdown on Intros/Recaps/Previews, retains loaded TheIntroDB segments across server/source switches, and boosts overlay visibility in fullscreen.</li>
+                    </ul>
+                </div>
+
+                <!-- StreamSutra v1.4.0 Entry -->
+                <div class="changelog-card">
+                    <div class="changelog-header">
+                        <span class="changelog-ver">StreamSutra v1.4.0</span>
+                        <span class="changelog-tag">PREVIOUS RELEASE</span>
                         <span class="changelog-date">Dec 2026</span>
                     </div>
                     <ul class="changelog-list">
@@ -854,10 +867,15 @@
                         <li><strong>IndexedDB Caching:</strong> Instant startup with browser-cached playlist and EPG metadata.</li>
                     </ul>
                 </div>
+                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.0</div>
                 <div style="margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px;">
                     <button id="checkUpdateAboutBtn" class="btn-primary" style="width: 100%; padding: 11px; background: rgba(0, 210, 255, 0.14); border: 1px solid rgba(0, 210, 255, 0.4); color: #38bdf8; border-radius: 8px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;" onclick="closeChangelogModal(); checkForAppUpdate(true);">
-                        <span>🔄</span>
-                        <span>Check for App Updates</span>
+                        <span>⚡</span>
+                        <span>Check &amp; Apply Updates</span>
+                    </button>
+                    <button id="rollbackOtaBtn" class="btn-primary" style="display: none; width: 100%; padding: 10px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; border-radius: 8px; font-weight: 600; cursor: pointer; align-items: center; justify-content: center; gap: 8px;" onclick="if (window.AndroidBridge && window.AndroidBridge.rollbackOtaUpdate) { closeChangelogModal(); window.AndroidBridge.rollbackOtaUpdate(); }">
+                        <span>↺</span>
+                        <span>Revert Instant OTA to Built-in Bundle</span>
                     </button>
                     <button class="btn-primary" style="width: 100%; padding: 11px; background: #232733; border: 1px solid #3e4459; color: #fff; border-radius: 8px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;" onclick="closeChangelogModal(); openLogModal();">
                         <span>📋</span>
@@ -1848,7 +1866,7 @@
         };
         function exportBackupJson() {
             const payload = {
-                version: '1.4.0',
+                version: APP_VERSION || '1.5.0',
                 exportedAt: new Date().toISOString(),
                 favorites: JSON.parse(localStorage.getItem('livetv_favs') || '[]'),
                 profiles: getSavedProfiles(),
@@ -2112,8 +2130,45 @@
         let hls = null;
 
         // Initialize App with robust error shielding
-        const APP_VERSION = '1.4.0';
+        const APP_VERSION = '1.5.0';
+        const WEB_BUILD = 1;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
+        const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
+        let __manualUpdateCheckInFlight = false;
+
+        function getEffectiveAppMeta() {
+            const fallback = {
+                versionName: APP_VERSION,
+                versionCode: 6,
+                webVersion: APP_VERSION,
+                webBuild: WEB_BUILD,
+                otaActive: false
+            };
+            try {
+                if (window.AndroidBridge && typeof window.AndroidBridge.getAppMetaJson === 'function') {
+                    const parsed = JSON.parse(window.AndroidBridge.getAppMetaJson() || '{}');
+                    if (parsed && parsed.webVersion) return { ...fallback, ...parsed };
+                }
+            } catch (e) {}
+            return fallback;
+        }
+
+        function syncAboutVersionUi() {
+            const meta = getEffectiveAppMeta();
+            const label = meta.otaActive ? `v${meta.webVersion} OTA` : `v${meta.webVersion}`;
+            const menuBadge = document.getElementById('aboutMenuVersionBadge');
+            const modalBadge = document.getElementById('aboutModalVersionBadge');
+            const summary = document.getElementById('otaStatusSummary');
+            const rollbackBtn = document.getElementById('rollbackOtaBtn');
+            if (menuBadge) menuBadge.textContent = label;
+            if (modalBadge) modalBadge.textContent = label;
+            if (summary) {
+                summary.textContent = meta.otaActive
+                    ? `Active Instant OTA: v${meta.webVersion} (web build ${meta.webBuild}) on native v${meta.versionName} (build ${meta.versionCode})`
+                    : `Built-in bundle: v${meta.webVersion} (web build ${meta.webBuild}, native build ${meta.versionCode})`;
+            }
+            if (rollbackBtn) rollbackBtn.style.display = meta.otaActive ? 'flex' : 'none';
+        }
 
         function compareSemver(a, b) {
             const pa = String(a || '').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
@@ -2125,6 +2180,34 @@
             return 0;
         }
 
+        function showOtaReadyBanner(webVersion, webBuild) {
+            const banner = document.getElementById('appUpdateBanner');
+            const textEl = document.getElementById('appUpdateText');
+            const dlBtn = document.getElementById('appUpdateDownloadBtn');
+            const dismissBtn = document.getElementById('appUpdateDismissBtn');
+            if (!banner || !textEl) return;
+
+            textEl.textContent = `⚡ Instant update v${webVersion} (build ${webBuild}) ready — no APK needed`;
+            banner.classList.add('show');
+            if (dlBtn) {
+                dlBtn.textContent = '🔄 Reload Now';
+                dlBtn.disabled = false;
+                dlBtn.onclick = () => {
+                    if (window.AndroidBridge && typeof window.AndroidBridge.applyOtaAndReload === 'function') {
+                        window.AndroidBridge.applyOtaAndReload();
+                    } else {
+                        window.location.reload();
+                    }
+                };
+            }
+            if (dismissBtn) {
+                dismissBtn.style.display = '';
+                dismissBtn.onclick = () => {
+                    banner.classList.remove('show');
+                };
+            }
+        }
+
         function showUpdateBanner(latestTag, downloadUrl) {
             const banner = document.getElementById('appUpdateBanner');
             const textEl = document.getElementById('appUpdateText');
@@ -2132,12 +2215,19 @@
             const dismissBtn = document.getElementById('appUpdateDismissBtn');
             if (!banner || !textEl) return;
 
-            textEl.textContent = `🚀 StreamSutra ${latestTag} is available (Current: v${APP_VERSION})`;
+            const meta = getEffectiveAppMeta();
+            textEl.textContent = `🚀 StreamSutra ${latestTag} APK available (Current: v${meta.versionName})`;
             banner.classList.add('show');
 
             if (dlBtn) {
+                dlBtn.textContent = '⬇ Install APK';
+                dlBtn.disabled = false;
                 dlBtn.onclick = () => {
-                    if (window.AndroidBridge && window.AndroidBridge.openUrl) {
+                    if (window.AndroidBridge && typeof window.AndroidBridge.downloadAndInstallApk === 'function' && /\.apk(\?|$)/i.test(downloadUrl)) {
+                        dlBtn.disabled = true;
+                        dlBtn.textContent = '⏳ Downloading...';
+                        window.AndroidBridge.downloadAndInstallApk(downloadUrl);
+                    } else if (window.AndroidBridge && window.AndroidBridge.openUrl) {
                         window.AndroidBridge.openUrl(downloadUrl);
                     } else {
                         window.open(downloadUrl, '_blank');
@@ -2145,6 +2235,7 @@
                 };
             }
             if (dismissBtn) {
+                dismissBtn.style.display = '';
                 dismissBtn.onclick = () => {
                     banner.classList.remove('show');
                     localStorage.setItem('streamsutra_dismissed_update', latestTag);
@@ -2152,13 +2243,75 @@
             }
         }
 
-        async function checkForAppUpdate(manual = false) {
-            try {
-                const now = Date.now();
-                const lastCheck = parseInt(localStorage.getItem('streamsutra_last_update_check') || '0', 10);
-                if (!manual && (now - lastCheck) < 24 * 60 * 60 * 1000) return;
+        window.onApkUpdateProgress = function (pct, status, msg) {
+            const banner = document.getElementById('appUpdateBanner');
+            const textEl = document.getElementById('appUpdateText');
+            const dlBtn = document.getElementById('appUpdateDownloadBtn');
+            if (!banner || !textEl) return;
+            if (status === 'downloading') {
+                banner.classList.add('show');
+                textEl.textContent = `⬇ ${msg || `Downloading APK (${pct}%)...`}`;
+                if (dlBtn) {
+                    dlBtn.disabled = true;
+                    dlBtn.textContent = `${pct}%`;
+                }
+            } else if (status === 'downloaded') {
+                textEl.textContent = `📦 ${msg || 'Opening Android installer...'}`;
+                if (dlBtn) {
+                    dlBtn.disabled = false;
+                    dlBtn.textContent = '📦 Install';
+                }
+                if (typeof showAspectToast === 'function') showAspectToast('📦 APK ready — tap Install if prompted');
+            } else if (status === 'error') {
+                textEl.textContent = `⚠️ Update failed: ${msg || 'Error'}`;
+                if (dlBtn) {
+                    dlBtn.disabled = false;
+                    dlBtn.textContent = '↻ Retry';
+                }
+                if (typeof showAspectToast === 'function') showAspectToast(`Update error: ${msg || 'Download failed'}`);
+            }
+        };
 
-                if (manual) showAspectToast('🔄 Checking for updates...');
+        window.onOtaUpdateProgress = function (state, payload = {}) {
+            const banner = document.getElementById('appUpdateBanner');
+            const textEl = document.getElementById('appUpdateText');
+            const dlBtn = document.getElementById('appUpdateDownloadBtn');
+            const manual = __manualUpdateCheckInFlight;
+
+            if (state === 'downloading') {
+                if (banner && textEl) {
+                    banner.classList.add('show');
+                    textEl.textContent = `⚡ Updating in-app (${payload.current || 1}/${payload.total || 1}): ${payload.file || 'assets'}...`;
+                    if (dlBtn) {
+                        dlBtn.disabled = true;
+                        dlBtn.textContent = '⏳ Applying';
+                    }
+                }
+                return;
+            }
+            if (state === 'ready') {
+                __manualUpdateCheckInFlight = false;
+                syncAboutVersionUi();
+                showOtaReadyBanner(payload.webVersion || APP_VERSION, payload.webBuild || WEB_BUILD);
+                if (typeof showAspectToast === 'function') showAspectToast(`⚡ Instant update v${payload.webVersion} ready — tap Reload Now!`);
+                return;
+            }
+            if (state === 'requires_apk') {
+                checkReleaseApkUpdate(manual);
+                return;
+            }
+            if (state === 'up_to_date') {
+                checkReleaseApkUpdate(manual);
+                return;
+            }
+            if (state === 'error') {
+                checkReleaseApkUpdate(manual);
+            }
+        };
+
+        async function checkReleaseApkUpdate(manual = false) {
+            __manualUpdateCheckInFlight = false;
+            try {
                 let raw = '';
                 if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
                     try { raw = window.AndroidBridge.fetchUrl(UPDATE_REPO_API); } catch(e) {}
@@ -2167,34 +2320,60 @@
                     const resp = await fetch(UPDATE_REPO_API, { headers: { 'Accept': 'application/vnd.github+json' } });
                     if (resp.ok) raw = await resp.text();
                 }
-                localStorage.setItem('streamsutra_last_update_check', String(now));
+                const meta = getEffectiveAppMeta();
                 if (!raw) {
-                    if (manual) showAspectToast('Could not reach update server.');
+                    if (manual) showAspectToast('Could not reach GitHub update server.');
                     return;
                 }
                 const rel = JSON.parse(raw);
                 const latestTag = rel.tag_name || rel.name || '';
                 if (!latestTag) {
-                    if (manual) showAspectToast(`✔ You are on the latest version (v${APP_VERSION})`);
+                    if (manual) showAspectToast(`✔ StreamSutra v${meta.webVersion} is up to date!`);
                     return;
                 }
-                if (compareSemver(latestTag, APP_VERSION) > 0) {
+                if (compareSemver(latestTag, meta.versionName) > 0) {
                     const dismissed = localStorage.getItem('streamsutra_dismissed_update') || '';
                     if (!manual && dismissed === latestTag) return;
                     const apkAsset = Array.isArray(rel.assets) ? rel.assets.find(a => /\.apk$/i.test(a.name || '')) : null;
                     const downloadUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url || 'https://github.com/githubuser45566/streamsutra/releases/latest';
                     showUpdateBanner(latestTag, downloadUrl);
-                    if (manual) showAspectToast(`🚀 Update ${latestTag} available!`);
+                    if (manual) showAspectToast(`🚀 Update ${latestTag} available — tap Install APK!`);
                 } else if (manual) {
-                    showAspectToast(`✔ StreamSutra v${APP_VERSION} is up to date!`);
+                    showAspectToast(`✔ StreamSutra v${meta.webVersion} (build ${meta.webBuild}) is up to date!`);
                 }
             } catch (err) {
                 if (manual) showAspectToast('Update check failed: ' + err.message);
             }
         }
 
+        async function checkForAppUpdate(manual = false) {
+            try {
+                const now = Date.now();
+                const lastCheck = parseInt(localStorage.getItem('streamsutra_last_update_check') || '0', 10);
+                if (!manual && (now - lastCheck) < 6 * 60 * 60 * 1000) return;
+
+                localStorage.setItem('streamsutra_last_update_check', String(now));
+                __manualUpdateCheckInFlight = Boolean(manual);
+                if (manual) showAspectToast('🔄 Checking for instant OTA & APK updates...');
+
+                if (window.AndroidBridge && typeof window.AndroidBridge.checkAndInstallOtaUpdate === 'function') {
+                    window.AndroidBridge.checkAndInstallOtaUpdate(OTA_MANIFEST_API);
+                    return;
+                }
+                await checkReleaseApkUpdate(manual);
+            } catch (err) {
+                __manualUpdateCheckInFlight = false;
+                if (manual) showAspectToast('Update check failed: ' + err.message);
+            }
+        }
+
         async function init() {
-            console.info('StreamSutra v1.4.0 initializing...');
+            const meta = getEffectiveAppMeta();
+            console.info(`StreamSutra v${meta.webVersion} (native v${meta.versionName}) initializing...`);
+            if (window.AndroidBridge && typeof window.AndroidBridge.markWebBundleHealthy === 'function') {
+                try { window.AndroidBridge.markWebBundleHealthy(); } catch (e) {}
+            }
+            syncAboutVersionUi();
             setTimeout(() => { checkForAppUpdate(false); }, 3500);
 
             try {
@@ -3396,10 +3575,16 @@
         window.__vodChapters = [];
         window.__tidbSegments = [];
         window.__tidbState = 'idle';
+        window.__tidbSessionKey = '';
+        window.__tidbSegmentsCache = {};
         window.__vodOverlayState = {
             introDismissed: false,
             creditsDismissed: false,
             dismissedSegments: {},
+            autoSkippedSegments: {},
+            introAutoTimer: null,
+            introAutoKey: '',
+            introAutoSeconds: 0,
             autoNextTimer: null,
             autoNextSeconds: 0,
             endedHandled: false
@@ -3433,8 +3618,12 @@
                 localStorage.setItem('streamsutra_vod_autoskip', nextVal ? 'true' : 'false');
             } catch (e) {}
             updateAutoNextMenuLabel();
-            if (!nextVal && typeof clearVodAutoNextTimer === 'function') {
-                clearVodAutoNextTimer();
+            if (!nextVal) {
+                if (typeof clearVodAutoNextTimer === 'function') clearVodAutoNextTimer();
+                if (typeof clearVodAutoIntroTimer === 'function') clearVodAutoIntroTimer();
+            }
+            if (typeof updateVodSkipOverlays === 'function') {
+                updateVodSkipOverlays(getLiveVodPlaybackPosition(), getLiveVodDuration());
             }
             if (typeof showAspectToast === 'function') {
                 showAspectToast(`⏭ Auto-Skip & Next ${nextVal ? 'Enabled' : 'Disabled'}`);
@@ -3465,6 +3654,14 @@
                 window.__vlcNativeState.time = clamped;
                 if (window.AndroidBridge && typeof window.AndroidBridge.vlcSeekMs === 'function') {
                     window.AndroidBridge.vlcSeekMs(clamped * 1000);
+                }
+                const vid = (art && art.video) ? art.video : video;
+                if (vid && typeof vid.dispatchEvent === 'function') {
+                    try {
+                        vid.dispatchEvent(new Event('seeking'));
+                        vid.dispatchEvent(new Event('timeupdate'));
+                        vid.dispatchEvent(new Event('seeked'));
+                    } catch (e) {}
                 }
             } else if (art && typeof art.seek === 'number') {
                 art.seek = clamped;
@@ -3505,6 +3702,30 @@
             } catch (e) {}
         }
 
+        function getTidbSessionCacheKey(session) {
+            if (!session || !session.params || session.type === 'trailer') return '';
+            const p = session.params;
+            const item = p.item || {};
+            const idPart = p.stremioId || item.imdbId || item.stremioId || item.tmdbId || item.tvdbId || item.id || item.title || '';
+            if (!idPart) return '';
+            const mediaType = p.type === 'series' ? 'series' : 'movie';
+            return mediaType === 'series'
+                ? `${mediaType}:${idPart}:S${p.season || 1}:E${p.episode || 1}`
+                : `${mediaType}:${idPart}`;
+        }
+
+        function clearVodAutoIntroTimer() {
+            const st = window.__vodOverlayState;
+            if (st && st.introAutoTimer) {
+                clearInterval(st.introAutoTimer);
+                st.introAutoTimer = null;
+            }
+            if (st) {
+                st.introAutoKey = '';
+                st.introAutoSeconds = 0;
+            }
+        }
+
         function clearVodAutoNextTimer() {
             const st = window.__vodOverlayState;
             if (st && st.autoNextTimer) {
@@ -3513,15 +3734,24 @@
             }
         }
 
-        function resetVodSkipOverlays() {
+        function resetVodSkipOverlays(opts = {}) {
+            clearVodAutoIntroTimer();
             clearVodAutoNextTimer();
+            const preserveTidb = Boolean(opts && opts.preserveTidb);
             window.__vodChapters = [];
-            window.__tidbSegments = [];
-            window.__tidbState = 'idle';
+            if (!preserveTidb) {
+                window.__tidbSegments = [];
+                window.__tidbState = 'idle';
+                window.__tidbSessionKey = '';
+            }
             window.__vodOverlayState = {
                 introDismissed: false,
                 creditsDismissed: false,
                 dismissedSegments: {},
+                autoSkippedSegments: {},
+                introAutoTimer: null,
+                introAutoKey: '',
+                introAutoSeconds: 0,
                 autoNextTimer: null,
                 autoNextSeconds: 0,
                 endedHandled: false
@@ -3537,7 +3767,16 @@
             if (!(window.StremioAddons && typeof window.StremioAddons.fetchIntroDbSegments === 'function')) return;
             const p = session.params;
             const item = p.item || {};
+            const sessionKey = getTidbSessionCacheKey(session);
+            if (sessionKey && window.__tidbSessionCache && Array.isArray(window.__tidbSessionCache[sessionKey])) {
+                window.__tidbSegments = window.__tidbSessionCache[sessionKey];
+                window.__tidbSessionKey = sessionKey;
+                window.__tidbState = window.__tidbSegments.length > 0 ? 'loaded' : 'empty';
+                updateVodSkipOverlays(getLiveVodPlaybackPosition(), getLiveVodDuration());
+                return;
+            }
             window.__tidbState = 'loading';
+            window.__tidbSessionKey = sessionKey;
             try {
                 const durSec = getLiveVodDuration() || p.duration || 0;
                 let tmdbCandidate = item.tmdbId || null;
@@ -3559,6 +3798,11 @@
                 if (typeof seq === 'number' && seq !== streamResolutionSeq) return;
                 if (!activeStreamSession || activeStreamSession.params !== p) return;
                 window.__tidbSegments = Array.isArray(segments) ? segments : [];
+                window.__tidbSessionKey = sessionKey;
+                if (sessionKey) {
+                    if (!window.__tidbSessionCache) window.__tidbSessionCache = {};
+                    window.__tidbSessionCache[sessionKey] = window.__tidbSegments;
+                }
                 window.__tidbState = window.__tidbSegments.length > 0 ? 'loaded' : 'empty';
                 updateVodSkipOverlays(getLiveVodPlaybackPosition(), getLiveVodDuration());
             } catch (err) {
@@ -3601,6 +3845,7 @@
             if (!isActiveVod || document.body.classList.contains('is-pip')) {
                 skipBtn.style.display = 'none';
                 nextCard.style.display = 'none';
+                clearVodAutoIntroTimer();
                 clearVodAutoNextTimer();
                 return;
             }
@@ -3609,6 +3854,7 @@
             const dur = Math.max(0, Number(durSec) || 0);
             const st = window.__vodOverlayState || {};
             const dismissedMap = st.dismissedSegments || (st.dismissedSegments = {});
+            const autoSkippedMap = st.autoSkippedSegments || (st.autoSkippedSegments = {});
             const tidbSegments = Array.isArray(window.__tidbSegments) ? window.__tidbSegments : [];
             const vlcChapters = Array.isArray(window.__vodChapters) ? window.__vodChapters : [];
             // Prioritize community TheIntroDB timestamps, followed by native container chapters
@@ -3639,7 +3885,9 @@
                 const segEnd = (activeSkipSeg.endSec != null && activeSkipSeg.endSec > activeSkipSeg.startSec + 2)
                     ? activeSkipSeg.endSec
                     : Math.max(activeSkipSeg.startSec + 5, dur - 1);
-                const targetEnd = Math.floor(segEnd);
+                const rawCeil = Math.ceil(segEnd);
+                const targetEnd = (dur > 0 && rawCeil >= dur) ? Math.floor(segEnd) : rawCeil;
+                const segKey = activeSkipSeg.key || `${activeSkipSeg.kind}:${Math.round(activeSkipSeg.startSec)}`;
                 const rawLabel = activeSkipSeg.kind === 'recap'
                     ? 'Recap'
                     : (activeSkipSeg.kind === 'preview'
@@ -3647,20 +3895,54 @@
                         : (activeSkipSeg.kind === 'credits'
                             ? 'Credits'
                             : (activeSkipSeg.name && activeSkipSeg.name.length <= 16 ? activeSkipSeg.name : 'Intro')));
-                skipBtn.textContent = `⏭ Skip ${rawLabel}`;
-                skipBtn.style.display = 'inline-flex';
-                skipBtn.onclick = (e) => {
-                    if (e) e.stopPropagation();
-                    if (activeSkipSeg.key) dismissedMap[activeSkipSeg.key] = true;
+                const performSkipNow = (autoTriggered = false) => {
+                    clearVodAutoIntroTimer();
+                    dismissedMap[segKey] = true;
+                    autoSkippedMap[segKey] = true;
                     if (activeSkipSeg.kind === 'intro') {
                         st.introDismissed = true;
                         saveShowIntroSkipSeconds(activeStreamSession, segEnd - activeSkipSeg.startSec);
                     }
                     skipBtn.style.display = 'none';
                     seekVodToSeconds(targetEnd);
-                    if (typeof showAspectToast === 'function') showAspectToast(`⏭ Skipped ${rawLabel}`);
+                    if (typeof showAspectToast === 'function') {
+                        showAspectToast(autoTriggered ? `⏭ Auto-skipped ${rawLabel}` : `⏭ Skipped ${rawLabel}`);
+                    }
+                };
+                const canAutoSkipIntro = (activeSkipSeg.kind === 'intro' || activeSkipSeg.kind === 'recap' || activeSkipSeg.kind === 'preview')
+                    && isVodAutoSkipNextEnabled()
+                    && !autoSkippedMap[segKey];
+                if (canAutoSkipIntro) {
+                    if (st.introAutoKey !== segKey || !st.introAutoTimer) {
+                        clearVodAutoIntroTimer();
+                        st.introAutoKey = segKey;
+                        st.introAutoSeconds = 3;
+                        st.introAutoTimer = setInterval(() => {
+                            const vidEl = (art && art.video) ? art.video : video;
+                            const isPausedNow = window.__vlcNativeState && window.__vlcNativeState.active
+                                ? Boolean(window.__vlcNativeState.paused)
+                                : Boolean(vidEl && vidEl.paused);
+                            if (isPausedNow || document.body.classList.contains('is-pip')) return;
+                            st.introAutoSeconds = Math.max(0, (st.introAutoSeconds || 0) - 1);
+                            if (st.introAutoSeconds <= 0) {
+                                performSkipNow(true);
+                                return;
+                            }
+                            skipBtn.textContent = `⏭ Skipping ${rawLabel} (${st.introAutoSeconds}s)`;
+                        }, 1000);
+                    }
+                    skipBtn.textContent = `⏭ Skipping ${rawLabel} (${st.introAutoSeconds || 3}s)`;
+                } else {
+                    clearVodAutoIntroTimer();
+                    skipBtn.textContent = `⏭ Skip ${rawLabel}`;
+                }
+                skipBtn.style.display = 'inline-flex';
+                skipBtn.onclick = (e) => {
+                    if (e) e.stopPropagation();
+                    performSkipNow(false);
                 };
             } else {
+                clearVodAutoIntroTimer();
                 skipBtn.style.display = 'none';
             }
 
@@ -4224,7 +4506,11 @@
             currentRawPlayUrl = rawUrl || stripInternalProxyQuery(url);
             currentArtTitle = title || '';
             artPendingSeek = (!isLive && startAt > 2) ? Math.floor(startAt) : 0;
-            if (typeof resetVodSkipOverlays === 'function') resetVodSkipOverlays();
+            const curTidbKey = (!isLive && typeof getTidbSessionCacheKey === 'function' && typeof activeStreamSession !== 'undefined')
+                ? getTidbSessionCacheKey(activeStreamSession)
+                : '';
+            const shouldPreserveTidb = Boolean(!isLive && curTidbKey && curTidbKey === window.__tidbSessionKey && Array.isArray(window.__tidbSegments) && window.__tidbSegments.length > 0);
+            if (typeof resetVodSkipOverlays === 'function') resetVodSkipOverlays({ preserveTidb: shouldPreserveTidb });
             window.__lastAddonSubtitles = [];
             window.__activeSubtitleState = { mode: 'off', url: '', vlcId: -1, label: '' };
             window.__subtitleFetchStatus = 'idle';
@@ -5468,7 +5754,7 @@
             localStorage.setItem('streamsutra_bug_reports', JSON.stringify(existing));
 
             const subject = `StreamSutra Bug Report: [${cat}] ${ch}`;
-            const appVerLabel = (typeof APP_VERSION !== 'undefined' && APP_VERSION) ? APP_VERSION : '1.4.0';
+            const appVerLabel = (typeof APP_VERSION !== 'undefined' && APP_VERSION) ? APP_VERSION : '1.5.0';
             const body = `Channel/Stream: ${ch}\nIssue: ${cat}\nDetails: ${desc}\nApp: StreamSutra v${appVerLabel} (Android)\nLogs: /sdcard/Download/streamsutra_debug.log\nTime: ${new Date().toLocaleString()}`;
 
             if (window.AndroidBridge && window.AndroidBridge.openEmail) {
@@ -8825,6 +9111,9 @@
                         startAt: resumePos,
                         subtitles: s.subtitles || []
                     });
+                    if (typeof loadIntroDbSegmentsForSession === 'function') {
+                        loadIntroDbSegmentsForSession(session, streamResolutionSeq);
+                    }
                     if (typeof window.flushVodWatchProgress === 'function') {
                         window.flushVodWatchProgress(resumePos);
                     }
