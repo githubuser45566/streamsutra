@@ -2131,7 +2131,7 @@
 
         // Initialize App with robust error shielding
         const APP_VERSION = '1.5.0';
-        const WEB_BUILD = 1;
+        const WEB_BUILD = 2;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
         const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
         let __manualUpdateCheckInFlight = false;
@@ -3895,10 +3895,12 @@
                         : (activeSkipSeg.kind === 'credits'
                             ? 'Credits'
                             : (activeSkipSeg.name && activeSkipSeg.name.length <= 16 ? activeSkipSeg.name : 'Intro')));
-                const performSkipNow = (autoTriggered = false) => {
-                    clearVodAutoIntroTimer();
+                clearVodAutoIntroTimer();
+                skipBtn.textContent = `⏭ Skip ${rawLabel}`;
+                skipBtn.style.display = 'inline-flex';
+                skipBtn.onclick = (e) => {
+                    if (e) e.stopPropagation();
                     dismissedMap[segKey] = true;
-                    autoSkippedMap[segKey] = true;
                     if (activeSkipSeg.kind === 'intro') {
                         st.introDismissed = true;
                         saveShowIntroSkipSeconds(activeStreamSession, segEnd - activeSkipSeg.startSec);
@@ -3906,47 +3908,15 @@
                     skipBtn.style.display = 'none';
                     seekVodToSeconds(targetEnd);
                     if (typeof showAspectToast === 'function') {
-                        showAspectToast(autoTriggered ? `⏭ Auto-skipped ${rawLabel}` : `⏭ Skipped ${rawLabel}`);
+                        showAspectToast(`⏭ Skipped ${rawLabel}`);
                     }
-                };
-                const canAutoSkipIntro = (activeSkipSeg.kind === 'intro' || activeSkipSeg.kind === 'recap' || activeSkipSeg.kind === 'preview')
-                    && isVodAutoSkipNextEnabled()
-                    && !autoSkippedMap[segKey];
-                if (canAutoSkipIntro) {
-                    if (st.introAutoKey !== segKey || !st.introAutoTimer) {
-                        clearVodAutoIntroTimer();
-                        st.introAutoKey = segKey;
-                        st.introAutoSeconds = 3;
-                        st.introAutoTimer = setInterval(() => {
-                            const vidEl = (art && art.video) ? art.video : video;
-                            const isPausedNow = window.__vlcNativeState && window.__vlcNativeState.active
-                                ? Boolean(window.__vlcNativeState.paused)
-                                : Boolean(vidEl && vidEl.paused);
-                            if (isPausedNow || document.body.classList.contains('is-pip')) return;
-                            st.introAutoSeconds = Math.max(0, (st.introAutoSeconds || 0) - 1);
-                            if (st.introAutoSeconds <= 0) {
-                                performSkipNow(true);
-                                return;
-                            }
-                            skipBtn.textContent = `⏭ Skipping ${rawLabel} (${st.introAutoSeconds}s)`;
-                        }, 1000);
-                    }
-                    skipBtn.textContent = `⏭ Skipping ${rawLabel} (${st.introAutoSeconds || 3}s)`;
-                } else {
-                    clearVodAutoIntroTimer();
-                    skipBtn.textContent = `⏭ Skip ${rawLabel}`;
-                }
-                skipBtn.style.display = 'inline-flex';
-                skipBtn.onclick = (e) => {
-                    if (e) e.stopPropagation();
-                    performSkipNow(false);
                 };
             } else {
                 clearVodAutoIntroTimer();
                 skipBtn.style.display = 'none';
             }
 
-            // 2. Exact Credits / Final-20s Non-Interruptive Next Episode Card (Series Only)
+            // 2. Exact Credits / Final-20s Manual Next Episode Pill (Series Only — never auto-advances)
             const creditsCh = isSeriesVod
                 ? allSegments.find(ch => ch && ch.kind === 'credits' && pos >= ch.startSec && (ch.endSec == null || ch.endSec <= ch.startSec || pos <= ch.endSec + 10))
                 : null;
@@ -3968,34 +3938,12 @@
                 if (kickerEl) kickerEl.textContent = creditsCh ? '⏭ SKIP CREDITS • UP NEXT' : '⏭ UP NEXT';
                 if (titleEl) titleEl.textContent = `S${nextInfo.season} E${nextInfo.episode}${nextInfo.episodeTitle ? ' • ' + nextInfo.episodeTitle : ''}`;
 
+                clearVodAutoNextTimer();
                 if (nextCard.style.display === 'none') {
                     nextCard.style.display = 'flex';
-                    st.autoNextSeconds = 10;
-                    clearVodAutoNextTimer();
-                    if (creditsCh && isVodAutoSkipNextEnabled()) {
-                        st.autoNextTimer = setInterval(() => {
-                            const vidEl = (art && art.video) ? art.video : video;
-                            const isPausedNow = window.__vlcNativeState && window.__vlcNativeState.active
-                                ? Boolean(window.__vlcNativeState.paused)
-                                : Boolean(vidEl && vidEl.paused);
-                            if (isPausedNow || document.body.classList.contains('is-pip')) return;
-                            st.autoNextSeconds = Math.max(0, st.autoNextSeconds - 1);
-                            if (subEl) subEl.textContent = `${sourceName} • Starting in ${st.autoNextSeconds}s`;
-                            if (st.autoNextSeconds <= 0) {
-                                clearVodAutoNextTimer();
-                                st.endedHandled = true;
-                                if (typeof window.flushVodWatchProgress === 'function') {
-                                    window.flushVodWatchProgress(getLiveVodPlaybackPosition(), getLiveVodDuration(), true);
-                                }
-                                if (typeof playNextSeriesEpisode === 'function') playNextSeriesEpisode();
-                            }
-                        }, 1000);
-                    }
                 }
                 if (subEl) {
-                    subEl.textContent = (creditsCh && isVodAutoSkipNextEnabled())
-                        ? `${sourceName} • Starting in ${st.autoNextSeconds}s`
-                        : `${sourceName} • Ready to play`;
+                    subEl.textContent = `${sourceName} • Tap Next Ep to play`;
                 }
                 if (playNextBtn) {
                     playNextBtn.onclick = (e) => {
@@ -4029,12 +3977,41 @@
                 const dur = getLiveVodDuration();
                 window.flushVodWatchProgress(dur || getLiveVodPlaybackPosition(), dur, true);
             }
-            if (activeStreamSession.params.type === 'series' && isVodAutoSkipNextEnabled() && st && !st.creditsDismissed && !st.endedHandled) {
-                st.endedHandled = true;
+            if (activeStreamSession.params.type === 'series' && st && !st.creditsDismissed) {
                 clearVodAutoNextTimer();
-                if (typeof playNextSeriesEpisode === 'function') {
-                    playNextSeriesEpisode();
+                const dur = getLiveVodDuration();
+                const nextCard = document.getElementById('vodNextEpisodeCard');
+                const nextInfo = (typeof resolveNextSeriesEpisode === 'function')
+                    ? resolveNextSeriesEpisode(activeStreamSession.params)
+                    : { season: activeStreamSession.params.season || 1, episode: (activeStreamSession.params.episode || 1) + 1, episodeTitle: `Episode ${(activeStreamSession.params.episode || 1) + 1}` };
+                const pref = activeStreamSession.preferredSource;
+                const sourceName = (pref && (pref.addonName || pref.label || pref.provider)) || 'Same source';
+                const kickerEl = document.getElementById('vodNextEpKicker');
+                const titleEl = document.getElementById('vodNextEpTitle');
+                const subEl = document.getElementById('vodNextEpSub');
+                const playNextBtn = document.getElementById('vodNextEpPlayBtn');
+                const dismissBtn = document.getElementById('vodNextEpDismissBtn');
+                if (kickerEl) kickerEl.textContent = '⏭ EPISODE ENDED • UP NEXT';
+                if (titleEl) titleEl.textContent = `S${nextInfo.season} E${nextInfo.episode}${nextInfo.episodeTitle ? ' • ' + nextInfo.episodeTitle : ''}`;
+                if (subEl) subEl.textContent = `${sourceName} • Tap Next Ep to play`;
+                if (playNextBtn) {
+                    playNextBtn.onclick = (e) => {
+                        if (e) e.stopPropagation();
+                        st.endedHandled = true;
+                        if (typeof window.flushVodWatchProgress === 'function') {
+                            window.flushVodWatchProgress(dur || getLiveVodPlaybackPosition(), dur, true);
+                        }
+                        if (typeof playNextSeriesEpisode === 'function') playNextSeriesEpisode();
+                    };
                 }
+                if (dismissBtn) {
+                    dismissBtn.onclick = (e) => {
+                        if (e) e.stopPropagation();
+                        st.creditsDismissed = true;
+                        if (nextCard) nextCard.style.display = 'none';
+                    };
+                }
+                if (nextCard) nextCard.style.display = 'flex';
             }
         }
 

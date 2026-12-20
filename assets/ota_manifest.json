@@ -1,15 +1,15 @@
 {
   "webVersion": "1.5.0",
-  "webBuild": 1,
+  "webBuild": 2,
   "minNativeVersionCode": 6,
-  "updatedAt": "2026-12-20T01:10:54.474Z",
-  "notes": "v1.5.0: Auto-Skip Intro, source-switch segment retention & in-app OTA/APK updater",
+  "updatedAt": "2026-12-20T01:41:14.762Z",
+  "notes": "v1.5.0 (web build 2): Manual-only Skip Intro & Next Ep pills (no auto-advance)",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "70d8f68e8fbc955d04c55635f606ea2f55233abab837fb9a63dc5b661960333c",
-      "bytes": 568968
+      "sha256": "36ee9095ea3131d9573f7618df5c11dc03a0314580a245dc7e126eaf385d17c4",
+      "bytes": 567624
     },
     {
       "path": "styles/app.css",

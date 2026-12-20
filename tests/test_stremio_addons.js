@@ -1715,7 +1715,7 @@ test('30. Starter playlist live mirrors, Open Cinema Archive URLs & Stalker MAC/
     assert.ok(html.includes('mac=${encodeURIComponent(mac)}'));
 });
 
-test('31. Skip Intro auto-skip countdown, Bad Monkey tt15203646 preservation across server switch & elevated z-index', () => {
+test('31. Manual-only Skip Intro pill, Bad Monkey tt15203646 preservation across server switch & elevated z-index', () => {
     const fs = require('node:fs');
     const path = require('node:path');
     const vm = require('node:vm');
@@ -1753,7 +1753,8 @@ test('31. Skip Intro auto-skip countdown, Bad Monkey tt15203646 preservation acr
         vodNextEpDismissBtn: makeEl()
     };
     let lastSeekSec = -1;
-    let intervalFn = null;
+    let timerScheduled = false;
+    let nextEpCalled = false;
     const sandbox = {
         localStorage: { getItem: () => null, setItem: () => {} },
         document: { body: { classList: { contains: () => false } }, getElementById: (id) => dom[id] || null },
@@ -1765,8 +1766,9 @@ test('31. Skip Intro auto-skip countdown, Bad Monkey tt15203646 preservation acr
         video: null,
         activeStreamSession: { params: { type: 'series', season: 1, episode: 1, item: { id: 'tt15203646', imdbId: 'tt15203646', type: 'series', title: 'Bad Monkey' } } },
         resolveNextSeriesEpisode: () => ({ season: 1, episode: 2, episodeTitle: 'Ep 2' }),
-        setInterval: (fn) => { intervalFn = fn; return 42; },
-        clearInterval: () => { intervalFn = null; },
+        playNextSeriesEpisode: () => { nextEpCalled = true; },
+        setInterval: () => { timerScheduled = true; return 42; },
+        clearInterval: () => {},
         showAspectToast: () => {}
     };
     vm.createContext(sandbox);
@@ -1779,20 +1781,27 @@ test('31. Skip Intro auto-skip countdown, Bad Monkey tt15203646 preservation acr
     sandbox.resetVodSkipOverlays({ preserveTidb: true });
     assert.strictEqual(sandbox.window.__tidbSegments.length, 2, 'Source switch preserves loaded TheIntroDB segments');
 
-    // Entering intro at 270s with Auto-Skip & Next ON starts 3s countdown and auto-seeks past 325.505s -> 326s
+    // Entering intro at 270s shows Skip Intro pill ONLY without scheduling auto-skip timer
     sandbox.updateVodSkipOverlays(270, 3400);
     assert.strictEqual(dom.vodSkipIntroBtn.style.display, 'inline-flex');
-    assert.ok(dom.vodSkipIntroBtn.textContent.includes('Skipping Intro (3s)'), `Unexpected label: ${dom.vodSkipIntroBtn.textContent}`);
-    assert.strictEqual(typeof intervalFn, 'function');
-    intervalFn();
-    intervalFn();
-    intervalFn();
-    assert.strictEqual(lastSeekSec, 326, 'Auto-skip seeks cleanly past fractional end_ms=325505');
+    assert.strictEqual(dom.vodSkipIntroBtn.textContent, '⏭ Skip Intro');
+    assert.strictEqual(timerScheduled, false, 'Must not schedule auto-skip timer');
+    assert.strictEqual(lastSeekSec, -1, 'Must not seek until user clicks the pill');
+
+    // Clicking the Skip Intro pill seeks cleanly past fractional end_ms=325505 -> 326s
+    dom.vodSkipIntroBtn.onclick({ stopPropagation() {} });
+    assert.strictEqual(lastSeekSec, 326, 'Clicking Skip pill seeks cleanly past fractional end_ms=325505');
     assert.strictEqual(dom.vodSkipIntroBtn.style.display, 'none');
 
-    // Open-ended credits at 3350s displays Next Episode card cleanly
+    // Open-ended credits at 3350s and video end show Next Episode pill without auto-advancing
     sandbox.updateVodSkipOverlays(3350, 3400);
     assert.strictEqual(dom.vodNextEpisodeCard.style.display, 'flex');
+    assert.strictEqual(timerScheduled, false, 'Must not auto-advance credits via timer');
+    assert.strictEqual(nextEpCalled, false);
+    sandbox.handleVodVideoEnded();
+    assert.strictEqual(nextEpCalled, false, 'Video end must not auto-advance without user click');
+    dom.vodNextEpPlayBtn.onclick({ stopPropagation() {} });
+    assert.strictEqual(nextEpCalled, true, 'Clicking Next Ep advances episode');
 });
 
 test('32. In-app OTA manifest integrity, boot watchdog & FileProvider APK installer hooks', () => {
