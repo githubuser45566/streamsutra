@@ -3459,6 +3459,37 @@ body:not(.tab-is-live) #epgNextRow {
     background: #0ea5e9;
 }
 
+.stream-network-badge {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 300;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(10, 15, 28, 0.78);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #e2e8f0;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.2px;
+    pointer-events: none;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.45);
+    white-space: nowrap;
+}
+.player-container.is-fullscreen .stream-network-badge {
+    top: max(12px, env(safe-area-inset-top, 0px));
+    left: max(16px, env(safe-area-inset-left, 0px));
+}
+body.is-pip .stream-network-badge {
+    display: none !important;
+}
+
 .vod-skip-intro-btn {
     position: absolute;
     right: max(16px, env(safe-area-inset-right, 0px));
@@ -3480,7 +3511,38 @@ body:not(.tab-is-live) #epgNextRow {
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
     backdrop-filter: blur(8px);
 }
-.player-container.is-fullscreen .vod-skip-intro-btn {
+.player-container.is-fullscreen .stream-network-badge {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 300;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(10, 15, 28, 0.78);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #e2e8f0;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.2px;
+    pointer-events: none;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.45);
+    white-space: nowrap;
+}
+.player-container.is-fullscreen .stream-network-badge {
+    top: max(12px, env(safe-area-inset-top, 0px));
+    left: max(16px, env(safe-area-inset-left, 0px));
+}
+body.is-pip .stream-network-badge {
+    display: none !important;
+}
+
+.vod-skip-intro-btn {
     right: max(22px, env(safe-area-inset-right, 0px));
     bottom: max(76px, calc(env(safe-area-inset-bottom, 0px) + 66px));
 }

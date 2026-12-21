@@ -126,6 +126,11 @@ public class MainActivity extends Activity {
     private final ExecutorService mSubtitleExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mVlcEngineExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mUpdaterExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService mNetStatsExecutor = Executors.newSingleThreadExecutor();
+    private volatile long mVlcTotalBytes = -1L;
+    private volatile long mPrevStatsReadBytes = 0L;
+    private volatile long mPrevStatsWallMs = 0L;
+    private volatile double mSmoothedBps = 0d;
     private volatile long mSubtitleLoadSeq = 0;
     private volatile long mVlcPlaySeq = 0;
     private volatile long mPendingStartSeekMs = 0;
@@ -140,7 +145,7 @@ public class MainActivity extends Activity {
         if (mDefaultHttpUserAgent != null) {
             return mDefaultHttpUserAgent;
         }
-        String ver = "1.4.0";
+        String ver = "1.5.1";
         try {
             String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (pkgVer != null && !pkgVer.trim().isEmpty()) {
@@ -171,8 +176,8 @@ public class MainActivity extends Activity {
     // =========================================================================
     // IN-APP OTA WEB ASSET UPDATER & APK INSTALLER STATE
     // =========================================================================
-    private static final String BUNDLED_WEB_VERSION = "1.5.0";
-    private static final int BUNDLED_WEB_BUILD = 1;
+    private static final String BUNDLED_WEB_VERSION = "1.5.1";
+    private static final int BUNDLED_WEB_BUILD = 3;
     private static final String OTA_PREFS_NAME = "streamsutra_ota";
     private static final String OTA_DEFAULT_MANIFEST_URL = "https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json";
     private static final String OTA_FALLBACK_MANIFEST_URL = "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/ota_manifest.json";
@@ -322,7 +327,7 @@ public class MainActivity extends Activity {
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                 showSystemUI();
             }
-            if (mWebView != null) {
+        if (mWebView != null) {
                 mWebView.evaluateJavascript("if (window.onExitFullscreenFromAndroid) window.onExitFullscreenFromAndroid();", null);
             }
         });
@@ -383,7 +388,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void applyOtaAndReload() {
             runOnUiThread(() -> {
-                if (mWebView != null) {
+        if (mWebView != null) {
                     AppLogger.log("OTA", "Reloading WebView to apply instant OTA update v" + mActiveWebVersion + " (build " + mActiveWebBuild + ")");
                     mWebView.clearCache(false);
                     mWebView.loadUrl("https://streamsutra.app/index.html");
@@ -395,7 +400,7 @@ public class MainActivity extends Activity {
         public void rollbackOtaUpdate() {
             MainActivity.this.clearOtaBundle("User/UI triggered rollback");
             runOnUiThread(() -> {
-                if (mWebView != null) {
+        if (mWebView != null) {
                     mWebView.clearCache(false);
                     mWebView.loadUrl("https://streamsutra.app/index.html");
                 }
@@ -426,7 +431,7 @@ public class MainActivity extends Activity {
                     exitFullScreen();
                 } else {
                     enterFullScreen();
-                    if (mWebView != null) {
+        if (mWebView != null) {
                         mWebView.evaluateJavascript("if (window.onEnterFullscreenFromAndroid) window.onEnterFullscreenFromAndroid();", null);
                     }
                 }
@@ -1367,6 +1372,133 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private final Runnable mNetStatsRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!mVlcActive || mVlcPlayer == null) return;
+            final long seqSnapshot = mVlcPlaySeq;
+            mNetStatsExecutor.execute(() -> {
+                if (!mVlcActive || seqSnapshot != mVlcPlaySeq) return;
+                IMedia.Stats stats = null;
+                synchronized (mVlcMediaLock) {
+                    if (seqSnapshot == mVlcPlaySeq && mCurrentVlcMedia != null && !mCurrentVlcMedia.isReleased()) {
+                        try {
+                            stats = mCurrentVlcMedia.getStats();
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (stats == null || !mVlcActive || seqSnapshot != mVlcPlaySeq) return;
+                long nowMs = System.currentTimeMillis();
+                long unsignedRead = stats.readBytes & 0xFFFFFFFFL;
+                if (mPrevStatsWallMs > 0L && nowMs > mPrevStatsWallMs) {
+                    long dtMs = nowMs - mPrevStatsWallMs;
+                    long deltaBytes = (unsignedRead >= mPrevStatsReadBytes) ? (unsignedRead - mPrevStatsReadBytes) : 0L;
+                    double instantBps = (deltaBytes * 1000.0) / Math.max(250L, dtMs);
+                    if (instantBps <= 0d && dtMs < 2000L) {
+                        mSmoothedBps = mSmoothedBps * 0.55;
+                    } else if (mSmoothedBps <= 0d) {
+                        mSmoothedBps = instantBps;
+                    } else {
+                        mSmoothedBps = (mSmoothedBps * 0.55) + (instantBps * 0.45);
+                    }
+                }
+                mPrevStatsReadBytes = unsignedRead;
+                mPrevStatsWallMs = nowMs;
+
+                long totalBytes = mVlcTotalBytes;
+                double downloadedPct = -1.0;
+                if (totalBytes > 0L) {
+                    downloadedPct = Math.min(100.0, Math.max(0.0, (unsignedRead * 100.0) / (double) totalBytes));
+                }
+                double bufPct = mLastBufferingPct >= 0f ? Math.min(100.0, Math.max(0.0, (double) mLastBufferingPct)) : -1.0;
+                long bpsRounded = Math.max(0L, Math.round(mSmoothedBps));
+
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("bytesPerSec", bpsRounded);
+                    payload.put("downloadedBytes", unsignedRead);
+                    payload.put("totalBytes", totalBytes);
+                    payload.put("downloadedPct", downloadedPct);
+                    payload.put("bufferPct", bufPct);
+                    payload.put("engine", "libvlc");
+                    final String json = payload.toString();
+                    runOnUiThread(() -> {
+                        if (mWebView != null && mVlcActive && seqSnapshot == mVlcPlaySeq) {
+                            mWebView.evaluateJavascript("if (window.onStreamNetworkStats) window.onStreamNetworkStats(" + json + ");", null);
+                        }
+                    });
+                } catch (Exception ignored) {}
+            });
+            mWatchdogHandler.postDelayed(this, 1000L);
+        }
+    };
+
+    private void startNetStatsTicker() {
+        mWatchdogHandler.removeCallbacks(mNetStatsRunnable);
+        mWatchdogHandler.postDelayed(mNetStatsRunnable, 1000L);
+    }
+
+    private void stopNetStatsTicker() {
+        mWatchdogHandler.removeCallbacks(mNetStatsRunnable);
+    }
+
+    private void probeVlcContentLengthAsync(final long playSeq, final String cleanUrl, final String userAgent, final String referer) {
+        if (cleanUrl == null || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) return;
+        String lower = cleanUrl.toLowerCase(Locale.US);
+        if (lower.contains(".m3u8") || lower.contains(".mpd")) return;
+        mNetStatsExecutor.execute(() -> {
+            if (playSeq != mVlcPlaySeq || !mVlcActive) return;
+            HttpURLConnection conn = null;
+            try {
+                String cur = cleanUrl;
+                for (int hop = 0; hop < 4; hop++) {
+                    if (playSeq != mVlcPlaySeq || !mVlcActive) return;
+                    conn = (HttpURLConnection) new URL(cur).openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(6000);
+                    conn.setRequestProperty("Range", "bytes=0-0");
+                    if (userAgent != null && !userAgent.isEmpty()) conn.setRequestProperty("User-Agent", userAgent);
+                    if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
+                    int code = conn.getResponseCode();
+                    if (code >= 300 && code < 400) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (loc == null || loc.isEmpty()) return;
+                        cur = new URL(new URL(cur), loc).toString();
+                        continue;
+                    }
+                    long total = -1L;
+                    String contentRange = conn.getHeaderField("Content-Range");
+                    if (contentRange != null) {
+                        int slashIdx = contentRange.lastIndexOf('/');
+                        if (slashIdx >= 0 && slashIdx + 1 < contentRange.length()) {
+                            String totalStr = contentRange.substring(slashIdx + 1).trim();
+                            if (!"*".equals(totalStr)) {
+                                try { total = Long.parseLong(totalStr); } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                    if (total <= 0L && code == 200) {
+                        long len = conn.getContentLengthLong();
+                        if (len > 4096L) total = len;
+                    }
+                    if (total > 0L && playSeq == mVlcPlaySeq && mVlcActive) {
+                        mVlcTotalBytes = total;
+                    }
+                    return;
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                }
+            }
+        });
+    }
+
     private void startVlcPlayback(String rawUrl, String title, long startAtSec, String aspectMode, String bufferProfile) {
         mVlcRetriedNoRef = false;
         mPtsWatchdogRetries = 0;
@@ -1395,8 +1527,12 @@ public class MainActivity extends Activity {
             mLastPtsMs = -1;
             mLastPtsWallMs = 0;
             mLastBufferingPct = -1f;
+            mVlcTotalBytes = -1L;
+            mPrevStatsReadBytes = 0L;
+            mPrevStatsWallMs = System.currentTimeMillis();
+            mSmoothedBps = 0d;
             mVlcAspectMode = (aspectMode != null && !aspectMode.isEmpty()) ? aspectMode : "contain";
-            if (mWebView != null) {
+        if (mWebView != null) {
                 if (!mIsInPiP) mWebView.setVisibility(View.VISIBLE);
                 mWebView.setBackgroundColor(Color.TRANSPARENT);
             }
@@ -1448,6 +1584,8 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {}
             }
             startOpeningWatchdog();
+            startNetStatsTicker();
+            probeVlcContentLengthAsync(playSeq, cleanUrl, finalUa, finalRef);
 
             mVlcEngineExecutor.execute(() -> {
                 final MediaPlayer player = mVlcPlayer;
@@ -1541,6 +1679,11 @@ public class MainActivity extends Activity {
         mLastPtsMs = -1;
         mLastPtsWallMs = 0;
         mLastBufferingPct = -1f;
+        mVlcTotalBytes = -1L;
+        mPrevStatsReadBytes = 0L;
+        mPrevStatsWallMs = 0L;
+        mSmoothedBps = 0d;
+        stopNetStatsTicker();
         stopOpeningWatchdog();
         stopPtsWatchdog();
         setPlayerKeepScreenOn(false);
@@ -1882,7 +2025,7 @@ public class MainActivity extends Activity {
     private void emitVlcJsEvent(String type, long timeMs, long lengthMs, boolean paused) {
         if (mWebView == null) return;
         runOnUiThread(() -> {
-            if (mWebView != null) {
+        if (mWebView != null) {
                 mWebView.evaluateJavascript(
                     "if (window.onNativeVlcEvent) window.onNativeVlcEvent('" + type + "', " + timeMs + ", " + lengthMs + ", " + paused + ");",
                     null
@@ -1899,7 +2042,7 @@ public class MainActivity extends Activity {
                 .replace("\n", " ")
                 .replace("\r", " ");
         runOnUiThread(() -> {
-            if (mWebView != null) {
+        if (mWebView != null) {
                 mWebView.evaluateJavascript(
                     "if (window.onNativeVlcSubtitleLoaded) window.onNativeVlcSubtitleLoaded(" + ok + ", '" + safeMsg + "');",
                     null
@@ -2009,7 +2152,7 @@ public class MainActivity extends Activity {
                         emitVlcTracksToJs(true);
                     } catch (Exception ignored) {}
                 }, 350);
-                if (mWebView != null) {
+        if (mWebView != null) {
                     mWebView.postDelayed(() -> emitVlcTracksToJs(true), 800);
                 }
                 notifySubtitleLoadResult(added, added ? ("✔ Subtitle active: " + label) : ("Could not load subtitle: " + label));
@@ -2030,11 +2173,11 @@ public class MainActivity extends Activity {
                 }
                 if (mVlcActive) {
                     updateVlcContainerBounds(0f, 0f, 1f, 1f, true);
-                    if (mWebView != null) {
+        if (mWebView != null) {
                         mWebView.setVisibility(View.INVISIBLE);
                     }
                 }
-                if (mWebView != null) {
+        if (mWebView != null) {
                     mWebView.onResume();
                     mWebView.resumeTimers();
                     mWebView.evaluateJavascript("if (window.onPiPChanged) window.onPiPChanged(true);", null);
@@ -2087,7 +2230,7 @@ public class MainActivity extends Activity {
             mStoppedWhileInPip = false;
             AppLogger.log("PiP", "Floating PiP dismissed by user — stopping playback and closing app");
             stopVlcPlayback(false);
-            if (mWebView != null) {
+        if (mWebView != null) {
                 try { mWebView.onPause(); } catch (Exception ignored) {}
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -2109,15 +2252,15 @@ public class MainActivity extends Activity {
                 }
             } else {
                 if (mWebView != null) mWebView.setVisibility(View.VISIBLE);
-                if (mWebView != null) {
+        if (mWebView != null) {
                     mWebView.postDelayed(() -> {
-                        if (mWebView != null) {
+        if (mWebView != null) {
                             mWebView.evaluateJavascript("if (window.syncVlcViewportBounds) window.syncVlcViewportBounds();", null);
                         }
                         applyVlcAspectLayout();
                     }, 80L);
                     mWebView.postDelayed(() -> {
-                        if (mWebView != null) {
+        if (mWebView != null) {
                             mWebView.evaluateJavascript("if (window.syncVlcViewportBounds) window.syncVlcViewportBounds();", null);
                         }
                         applyVlcAspectLayout();
@@ -2212,7 +2355,7 @@ public class MainActivity extends Activity {
                 return (Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : pi.versionCode;
             }
         } catch (Exception ignored) {}
-        return 6L;
+        return 7L;
     }
 
     private static String normalizeAssetPath(String rawPath) {
@@ -2359,7 +2502,7 @@ public class MainActivity extends Activity {
         final String safeState = (state != null ? state : "error").replace("'", "");
         final String json = (payloadJson != null && !payloadJson.isEmpty()) ? payloadJson : "{}";
         runOnUiThread(() -> {
-            if (mWebView != null) {
+        if (mWebView != null) {
                 mWebView.evaluateJavascript("if (window.onOtaUpdateProgress) window.onOtaUpdateProgress('" + safeState + "', " + json + ");", null);
             }
         });
@@ -2374,7 +2517,7 @@ public class MainActivity extends Activity {
             .replace("\n", " ")
             .replace("\r", " ");
         runOnUiThread(() -> {
-            if (mWebView != null) {
+        if (mWebView != null) {
                 mWebView.evaluateJavascript("if (window.onApkUpdateProgress) window.onApkUpdateProgress(" + pct + ", '" + safeStatus + "', '" + safeMsg + "');", null);
             }
         });
@@ -2738,7 +2881,7 @@ public class MainActivity extends Activity {
         if (dataStr.toLowerCase(Locale.US).startsWith("stremio://")) {
             AppLogger.log("DeepLink", "Received stremio:// intent: " + dataStr);
             mPendingStremioUrl = dataStr;
-            if (mWebView != null) {
+        if (mWebView != null) {
                 String escaped = dataStr.replace("\\", "\\\\").replace("'", "\\'");
                 mWebView.evaluateJavascript("if (window.handleStremioDeepLink) window.handleStremioDeepLink('" + escaped + "');", null);
             }
@@ -2926,7 +3069,7 @@ public class MainActivity extends Activity {
                 }
                 runOnUiThread(() -> {
                     enterFullScreen();
-                    if (mWebView != null) {
+        if (mWebView != null) {
                         mWebView.evaluateJavascript("if (window.enterFullscreenUI) window.enterFullscreenUI(false);", null);
                     }
                 });
@@ -2956,7 +3099,7 @@ public class MainActivity extends Activity {
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                 showSystemUI();
             }
-            if (mWebView != null) {
+        if (mWebView != null) {
                 mWebView.evaluateJavascript("if (window.onExitFullscreenFromAndroid) window.onExitFullscreenFromAndroid();", null);
             }
         });
@@ -3058,10 +3201,11 @@ public class MainActivity extends Activity {
             mWebView.evaluateJavascript("if (window.flushVodWatchProgress) window.flushVodWatchProgress();", null);
         }
         if (!inPip && !mIsInPiP) {
+            stopNetStatsTicker();
             stopOpeningWatchdog();
             stopPtsWatchdog();
             setPlayerKeepScreenOn(false);
-            if (mWebView != null) {
+        if (mWebView != null) {
                 mWebView.onPause();
             }
             if (mVlcActive && mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcIsPlaying) {
@@ -3099,7 +3243,7 @@ public class MainActivity extends Activity {
             stopOpeningWatchdog();
             stopPtsWatchdog();
             setPlayerKeepScreenOn(false);
-            if (mWebView != null) {
+        if (mWebView != null) {
                 mWebView.onPause();
             }
             if (mVlcActive && mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcIsPlaying) {
@@ -3123,7 +3267,7 @@ public class MainActivity extends Activity {
         if (level == TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_RUNNING_LOW) {
             AppLogger.log("Memory", "onTrimMemory(level=" + level + ") - clearing non-essential WebView caches & buffers");
             runOnUiThread(() -> {
-                if (mWebView != null) {
+        if (mWebView != null) {
                     mWebView.clearCache(false);
                     try {
                         mWebView.freeMemory();
@@ -3150,6 +3294,9 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         AppLogger.log("Lifecycle", "onResume");
+        if (mVlcActive) {
+            startNetStatsTicker();
+        }
         if (mPendingApkInstallFile != null && mPendingApkInstallFile.isFile()) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
                 final File pendingApk = mPendingApkInstallFile;
@@ -3220,6 +3367,7 @@ public class MainActivity extends Activity {
         mVlcActive = false;
         mVlcIsPlaying = false;
         mSubtitleExecutor.shutdownNow();
+        mNetStatsExecutor.shutdownNow();
         mWatchdogHandler.removeCallbacksAndMessages(null);
         final MediaPlayer playerToRelease = mVlcPlayer;
         final LibVLC libToRelease = mLibVlc;

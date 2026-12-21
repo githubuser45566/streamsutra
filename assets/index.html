@@ -80,7 +80,7 @@
                     <div class="top-menu-divider"></div>
                     <button id="openLogBtn" class="top-menu-item"><span>📋 Diagnostic Logs</span></button>
                     <button id="openFeedbackMenuBtn" class="top-menu-item"><span>🐞 Report Bug / Feedback</span></button>
-                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.0</span></button>
+                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.1</span></button>
                 </div>
             </div>
         </div>
@@ -120,6 +120,7 @@
                     </div>
 
                     <div id="aspectToast" class="aspect-toast">Aspect: Fit (16:9)</div>
+                    <div class="stream-network-badge" id="streamNetworkBadge" style="display: none;">⬇ 0 KB/s • 0%</div>
 
                     <!-- PLAY / PAUSE FLASH BADGE -->
                     <div class="player-play-flash" id="playerPlayFlash" style="display: none;">
@@ -784,7 +785,7 @@
             <div class="modal-header">
                 <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
                     <span>✨ About StreamSutra</span>
-                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.0</span>
+                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.1</span>
                 </div>
                 <button class="modal-close-btn" id="closeChangelogBtn">✕</button>
             </div>
@@ -806,11 +807,24 @@
                     </ul>
                 </div>
 
-                <!-- StreamSutra v1.5.0 Entry -->
+                <!-- StreamSutra v1.5.1 Entry -->
                 <div class="changelog-card active">
                     <div class="changelog-header">
-                        <span class="changelog-ver">StreamSutra v1.5.0</span>
+                        <span class="changelog-ver">StreamSutra v1.5.1</span>
                         <span class="changelog-tag tag-latest">LATEST UPDATE</span>
+                        <span class="changelog-date">Dec 2026</span>
+                    </div>
+                    <ul class="changelog-list">
+                        <li><strong>Live Stream Speed &amp; % Downloaded Badge:</strong> Shows real-time download speed (<code>KB/s</code> / <code>MB/s</code>) and <code>%</code> downloaded/buffered in the top-left corner of the player across LibVLC and HLS streams.</li>
+                        <li><strong>Manual-Only Skip Intro &amp; Next Episode Pills:</strong> Never auto-advances without your tap while keeping all skip segments intact across server switches.</li>
+                    </ul>
+                </div>
+
+                <!-- StreamSutra v1.5.0 Entry -->
+                <div class="changelog-card">
+                    <div class="changelog-header">
+                        <span class="changelog-ver">StreamSutra v1.5.0</span>
+                        <span class="changelog-tag">PREVIOUS RELEASE</span>
                         <span class="changelog-date">Dec 2026</span>
                     </div>
                     <ul class="changelog-list">
@@ -867,7 +881,7 @@
                         <li><strong>IndexedDB Caching:</strong> Instant startup with browser-cached playlist and EPG metadata.</li>
                     </ul>
                 </div>
-                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.0</div>
+                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.1</div>
                 <div style="margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px;">
                     <button id="checkUpdateAboutBtn" class="btn-primary" style="width: 100%; padding: 11px; background: rgba(0, 210, 255, 0.14); border: 1px solid rgba(0, 210, 255, 0.4); color: #38bdf8; border-radius: 8px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;" onclick="closeChangelogModal(); checkForAppUpdate(true);">
                         <span>⚡</span>
@@ -2130,8 +2144,8 @@
         let hls = null;
 
         // Initialize App with robust error shielding
-        const APP_VERSION = '1.5.0';
-        const WEB_BUILD = 2;
+        const APP_VERSION = '1.5.1';
+        const WEB_BUILD = 3;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
         const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
         let __manualUpdateCheckInFlight = false;
@@ -2139,7 +2153,7 @@
         function getEffectiveAppMeta() {
             const fallback = {
                 versionName: APP_VERSION,
-                versionCode: 6,
+                versionCode: 7,
                 webVersion: APP_VERSION,
                 webBuild: WEB_BUILD,
                 otaActive: false
@@ -3313,6 +3327,19 @@
                     }
                 });
                 hls.on(Hls.Events.LEVEL_SWITCHED, () => setAspectRatio(currentAspect, true));
+                hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
+                    const stats = data && data.frag && data.frag.stats;
+                    if (!stats || window.__vlcNativeState.active) return;
+                    const loadedBytes = Number(stats.loaded || (stats.total || 0)) || 0;
+                    const startMs = stats.loading ? Number(stats.loading.start || 0) : 0;
+                    const endMs = stats.loading ? Number(stats.loading.end || 0) : 0;
+                    const dtMs = Math.max(20, endMs - startMs);
+                    const bps = loadedBytes > 0 ? Math.round((loadedBytes * 1000) / dtMs) : 0;
+                    window.__webStreamNetStats.lastFragAt = Date.now();
+                    window.__webStreamNetStats.bytesPerSec = bps;
+                    window.__webStreamNetStats.downloadedBytes = (window.__webStreamNetStats.downloadedBytes || 0) + loadedBytes;
+                    if (typeof updateWebViewNetworkBadge === 'function') updateWebViewNetworkBadge(vid);
+                });
                 hls.on(Hls.Events.FRAG_BUFFERED, () => {
                     consecutiveFatalErrors = 0;
                     clearStallHandoverTimer();
@@ -4028,6 +4055,109 @@
             tracks: { audio: [], spu: [], currentAudio: -1, currentSpu: -1 }
         };
 
+        window.__webStreamNetStats = {
+            bytesPerSec: 0,
+            downloadedBytes: 0,
+            lastFragAt: 0
+        };
+
+        function formatStreamSpeed(bytesPerSec) {
+            const bps = Math.max(0, Number(bytesPerSec) || 0);
+            if (bps >= 1024 * 1024) {
+                return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+            }
+            if (bps >= 1024) {
+                return `${Math.round(bps / 1024)} KB/s`;
+            }
+            if (bps > 0) {
+                return `${Math.round(bps)} B/s`;
+            }
+            return '0 KB/s';
+        }
+
+        function formatDownloadedPercentText(stats) {
+            if (!stats || typeof stats !== 'object') return '0%';
+            const dlPct = Number(stats.downloadedPct);
+            if (isFinite(dlPct) && dlPct >= 0) {
+                const clamped = Math.min(100, Math.max(0, dlPct));
+                return `${clamped < 10 ? clamped.toFixed(1) : Math.round(clamped)}%`;
+            }
+            const bufPct = Number(stats.bufferPct);
+            if (isFinite(bufPct) && bufPct >= 0) {
+                const clampedBuf = Math.min(100, Math.max(0, bufPct));
+                return `${Math.round(clampedBuf)}%`;
+            }
+            return '0%';
+        }
+
+        function renderStreamNetworkBadge(stats) {
+            const badge = document.getElementById('streamNetworkBadge');
+            if (!badge) return;
+            if (document.body && document.body.classList && document.body.classList.contains('is-pip')) {
+                badge.style.display = 'none';
+                return;
+            }
+            const hasStream = Boolean(
+                (window.__vlcNativeState && window.__vlcNativeState.active)
+                || currentPlayUrl
+                || (typeof activeStreamSession !== 'undefined' && activeStreamSession)
+            );
+            if (!hasStream || !stats) {
+                badge.style.display = 'none';
+                return;
+            }
+            const speedText = formatStreamSpeed(stats.bytesPerSec);
+            const pctText = formatDownloadedPercentText(stats);
+            badge.textContent = `⬇ ${speedText} • ${pctText}`;
+            badge.style.display = 'inline-flex';
+        }
+
+        function resetStreamNetworkBadge() {
+            window.__webStreamNetStats = { bytesPerSec: 0, downloadedBytes: 0, lastFragAt: 0 };
+            const badge = document.getElementById('streamNetworkBadge');
+            if (badge) {
+                badge.style.display = 'none';
+                badge.textContent = '⬇ 0 KB/s • 0%';
+            }
+        }
+
+        function updateWebViewNetworkBadge(vid) {
+            if (window.__vlcNativeState && window.__vlcNativeState.active) return;
+            const targetVid = vid || ((typeof art !== 'undefined' && art && art.video) ? art.video : video);
+            if (!targetVid) return;
+            let bufferedPct = 0;
+            try {
+                const dur = Number(targetVid.duration || 0);
+                if (dur > 0 && targetVid.buffered && targetVid.buffered.length > 0) {
+                    const cur = Number(targetVid.currentTime || 0);
+                    let maxEnd = 0;
+                    for (let i = 0; i < targetVid.buffered.length; i++) {
+                        const start = targetVid.buffered.start(i);
+                        const end = targetVid.buffered.end(i);
+                        if (cur >= start - 1 && end > maxEnd) maxEnd = end;
+                    }
+                    if (maxEnd <= 0) maxEnd = targetVid.buffered.end(targetVid.buffered.length - 1);
+                    bufferedPct = Math.min(100, Math.max(0, (maxEnd / dur) * 100));
+                } else if (targetVid.readyState >= 3) {
+                    bufferedPct = 100;
+                }
+            } catch (e) {}
+            const st = window.__webStreamNetStats || {};
+            const fresh = st.lastFragAt && (Date.now() - st.lastFragAt) < 3000;
+            renderStreamNetworkBadge({
+                bytesPerSec: fresh ? (st.bytesPerSec || 0) : 0,
+                downloadedBytes: st.downloadedBytes || 0,
+                totalBytes: -1,
+                downloadedPct: bufferedPct,
+                bufferPct: bufferedPct
+            });
+        }
+
+        window.onStreamNetworkStats = function (stats) {
+            renderStreamNetworkBadge(stats);
+        };
+        window.resetStreamNetworkBadge = resetStreamNetworkBadge;
+
         function stripInternalProxyQuery(url) {
             return String(url || '')
                 .replace(/([?&])__(ua|ref|proxy|hdrs)=[^&]*&?/g, '$1')
@@ -4261,6 +4391,7 @@
             window.__vlcNativeState.readyState = 0;
             window.__vlcNativeState.tracks = { audio: [], spu: [], currentAudio: -1, currentSpu: -1 };
             document.body.classList.remove('vlc-native-active');
+            if (typeof resetStreamNetworkBadge === 'function') resetStreamNetworkBadge();
             if (wasActive && window.AndroidBridge && typeof window.AndroidBridge.vlcStop === 'function') {
                 window.AndroidBridge.vlcStop();
             }
@@ -4695,8 +4826,16 @@
                             hideOverlay();
                             if (art.loading) art.loading.show = false;
                         }
+                        if (!window.__vlcNativeState.active && typeof updateWebViewNetworkBadge === 'function') {
+                            updateWebViewNetworkBadge(video);
+                        }
                         if (activeStreamSession && activeStreamSession.type !== 'trailer' && typeof updateVodSkipOverlays === 'function') {
                             updateVodSkipOverlays(getLiveVodPlaybackPosition(), getLiveVodDuration());
+                        }
+                    });
+                    art.on('video:progress', () => {
+                        if (!window.__vlcNativeState.active && typeof updateWebViewNetworkBadge === 'function') {
+                            updateWebViewNetworkBadge(video);
                         }
                     });
                     art.on('video:seeked', () => {
@@ -7179,6 +7318,7 @@
         function stopActiveMediaStream(restoreChannel = true) {
             if (typeof window.flushVodWatchProgress === 'function') window.flushVodWatchProgress();
             if (typeof resetVodSkipOverlays === 'function') resetVodSkipOverlays();
+            if (typeof resetStreamNetworkBadge === 'function') resetStreamNetworkBadge();
             if (typeof teardownActiveStreamSync === 'function') teardownActiveStreamSync();
             if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
             if (typeof destroyCurrentTorrentPlayer === 'function') {

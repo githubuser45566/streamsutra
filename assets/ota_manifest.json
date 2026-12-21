@@ -1,20 +1,20 @@
 {
-  "webVersion": "1.5.0",
-  "webBuild": 2,
-  "minNativeVersionCode": 6,
-  "updatedAt": "2026-12-20T01:41:14.762Z",
-  "notes": "v1.5.0 (web build 2): Manual-only Skip Intro & Next Ep pills (no auto-advance)",
+  "webVersion": "1.5.1",
+  "webBuild": 3,
+  "minNativeVersionCode": 7,
+  "updatedAt": "2026-12-21T17:17:45.760Z",
+  "notes": "v1.5.1 (webBuild 3): Top-left live download speed & % downloaded badge",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "36ee9095ea3131d9573f7618df5c11dc03a0314580a245dc7e126eaf385d17c4",
-      "bytes": 567624
+      "sha256": "263d95307aa14b4d69f7b9f9ce42c2ac2c1232e381d5e425dc96be367c975d9c",
+      "bytes": 574843
     },
     {
       "path": "styles/app.css",
-      "sha256": "e9bdb5f89ed91faab70ddad609dbf1957e437d2e2b9373684f861235fb03cdb7",
-      "bytes": 137304
+      "sha256": "8e2a7b7e80fc4c8236db0c202b062be174a8274294701a31563d6f61da571f3f",
+      "bytes": 138954
     },
     {
       "path": "stremio_addons.js",

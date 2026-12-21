@@ -1332,8 +1332,8 @@ test('26. No startup auto-play, keep playing across Back navigation, duplicate/w
     assert.ok(/\.rail-header\s*\{[\s\S]*?flex-wrap:\s*nowrap;/.test(html), '.rail-header aligns badge inline without wrapping');
     assert.ok(javaSrc.includes('mSeekVerifyRetriesForSeq'));
     assert.ok(javaSrc.includes('maybeRetryPendingStartSeek'));
-    assert.ok(manifestXml.includes('android:versionCode="6"'));
-    assert.ok(manifestXml.includes('android:versionName="1.5.0"'));
+    assert.ok(manifestXml.includes('android:versionCode="7"'));
+    assert.ok(manifestXml.includes('android:versionName="1.5.1"'));
 });
 
 test('27. TheIntroDB v4 integration resolves intro/recap/preview/credits, handles 404/429 & feeds VOD overlays', async () => {
@@ -1832,4 +1832,49 @@ test('32. In-app OTA manifest integrity, boot watchdog & FileProvider APK instal
     assert.ok(java.includes('public void markWebBundleHealthy()') && java.includes('public void downloadAndInstallApk('));
     assert.ok(java.includes('sha256FileHex(') && java.includes('boot_fail_count'));
     assert.ok(html.includes('markWebBundleHealthy()') && html.includes('window.onOtaUpdateProgress') && html.includes('window.onApkUpdateProgress'));
+});
+
+test('33. Top-left stream download speed & % downloaded HUD across LibVLC and HLS', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const ROOT = path.resolve(__dirname, '..');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+    const css = fs.readFileSync(path.join(ROOT, 'assets/styles/app.css'), 'utf8');
+    const java = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+
+    assert.ok(html.includes('id="streamNetworkBadge"'));
+    assert.ok(/\.stream-network-badge\s*\{[\s\S]*?top:\s*10px;[\s\S]*?left:\s*10px;[\s\S]*?z-index:\s*300;/.test(css));
+    assert.ok(java.includes('mCurrentVlcMedia.getStats()') && java.includes('probeVlcContentLengthAsync') && java.includes('window.onStreamNetworkStats'));
+    assert.ok(html.includes('Hls.Events.FRAG_LOADED') && html.includes('updateWebViewNetworkBadge'));
+
+    const netMatch = html.match(/window\.__webStreamNetStats = \{[\s\S]*?window\.resetStreamNetworkBadge = resetStreamNetworkBadge;/);
+    assert.ok(netMatch);
+    const badgeEl = { style: { display: 'none' }, textContent: '' };
+    const sandbox = {
+        document: {
+            body: { classList: { contains: () => false } },
+            getElementById: (id) => (id === 'streamNetworkBadge' ? badgeEl : null)
+        },
+        window: { __vlcNativeState: { active: true } },
+        currentPlayUrl: 'https://example.com/movie.mkv',
+        activeStreamSession: { displayTitle: 'Test' },
+        art: null,
+        video: null
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(netMatch[0], sandbox);
+
+    sandbox.window.onStreamNetworkStats({ bytesPerSec: 2516582, downloadedPct: 14.2, bufferPct: 100 });
+    assert.strictEqual(badgeEl.style.display, 'inline-flex');
+    assert.strictEqual(badgeEl.textContent, '⬇ 2.4 MB/s • 14%');
+
+    sandbox.window.onStreamNetworkStats({ bytesPerSec: 524288, downloadedPct: 3.4, bufferPct: 100 });
+    assert.strictEqual(badgeEl.textContent, '⬇ 512 KB/s • 3.4%');
+
+    sandbox.window.onStreamNetworkStats({ bytesPerSec: 1048576, downloadedPct: -1, bufferPct: 72 });
+    assert.strictEqual(badgeEl.textContent, '⬇ 1.0 MB/s • 72%');
+
+    sandbox.window.resetStreamNetworkBadge();
+    assert.strictEqual(badgeEl.style.display, 'none');
 });
