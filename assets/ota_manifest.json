@@ -1,15 +1,15 @@
 {
-  "webVersion": "1.5.1",
-  "webBuild": 3,
-  "minNativeVersionCode": 7,
-  "updatedAt": "2026-12-21T17:17:45.760Z",
-  "notes": "v1.5.1 (webBuild 3): Top-left live download speed & % downloaded badge",
+  "webVersion": "1.5.2",
+  "webBuild": 4,
+  "minNativeVersionCode": 8,
+  "updatedAt": "2026-12-22T13:42:10.626Z",
+  "notes": "v1.5.2 (webBuild 4): Sustained 48-64 MiB VOD prefetch, rolling speed window & R2 instant play",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "263d95307aa14b4d69f7b9f9ce42c2ac2c1232e381d5e425dc96be367c975d9c",
-      "bytes": 574843
+      "sha256": "dc7305d538222b88c965fc65e4e44f37715f1d060fceb357173353308a72c2e3",
+      "bytes": 575663
     },
     {
       "path": "styles/app.css",

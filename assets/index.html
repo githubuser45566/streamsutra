@@ -80,7 +80,7 @@
                     <div class="top-menu-divider"></div>
                     <button id="openLogBtn" class="top-menu-item"><span>📋 Diagnostic Logs</span></button>
                     <button id="openFeedbackMenuBtn" class="top-menu-item"><span>🐞 Report Bug / Feedback</span></button>
-                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.1</span></button>
+                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.2</span></button>
                 </div>
             </div>
         </div>
@@ -785,7 +785,7 @@
             <div class="modal-header">
                 <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
                     <span>✨ About StreamSutra</span>
-                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.1</span>
+                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.2</span>
                 </div>
                 <button class="modal-close-btn" id="closeChangelogBtn">✕</button>
             </div>
@@ -807,11 +807,23 @@
                     </ul>
                 </div>
 
-                <!-- StreamSutra v1.5.1 Entry -->
+                <!-- StreamSutra v1.5.2 Entry -->
                 <div class="changelog-card active">
                     <div class="changelog-header">
-                        <span class="changelog-ver">StreamSutra v1.5.1</span>
+                        <span class="changelog-ver">StreamSutra v1.5.2</span>
                         <span class="changelog-tag tag-latest">LATEST UPDATE</span>
+                        <span class="changelog-date">Dec 2026</span>
+                    </div>
+                    <ul class="changelog-list">
+                        <li><strong>Sustained VOD Prefetch &amp; Smooth Speed:</strong> Expanded VOD read-ahead to 48 MiB (64 MiB <code>vod-shield</code> on retry) with 6s–12s network caching, a 4-sample rolling speed window to eliminate burst flicker, and instant presigned R2/S3 playback without initial 403 retries.</li>
+                    </ul>
+                </div>
+
+                <!-- StreamSutra v1.5.1 Entry -->
+                <div class="changelog-card">
+                    <div class="changelog-header">
+                        <span class="changelog-ver">StreamSutra v1.5.1</span>
+                        <span class="changelog-tag">PREVIOUS RELEASE</span>
                         <span class="changelog-date">Dec 2026</span>
                     </div>
                     <ul class="changelog-list">
@@ -881,7 +893,7 @@
                         <li><strong>IndexedDB Caching:</strong> Instant startup with browser-cached playlist and EPG metadata.</li>
                     </ul>
                 </div>
-                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.1</div>
+                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.2</div>
                 <div style="margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px;">
                     <button id="checkUpdateAboutBtn" class="btn-primary" style="width: 100%; padding: 11px; background: rgba(0, 210, 255, 0.14); border: 1px solid rgba(0, 210, 255, 0.4); color: #38bdf8; border-radius: 8px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;" onclick="closeChangelogModal(); checkForAppUpdate(true);">
                         <span>⚡</span>
@@ -2144,8 +2156,8 @@
         let hls = null;
 
         // Initialize App with robust error shielding
-        const APP_VERSION = '1.5.1';
-        const WEB_BUILD = 3;
+        const APP_VERSION = '1.5.2';
+        const WEB_BUILD = 4;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
         const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
         let __manualUpdateCheckInFlight = false;
@@ -2153,7 +2165,7 @@
         function getEffectiveAppMeta() {
             const fallback = {
                 versionName: APP_VERSION,
-                versionCode: 7,
+                versionCode: 8,
                 webVersion: APP_VERSION,
                 webBuild: WEB_BUILD,
                 otaActive: false

@@ -131,6 +131,10 @@ public class MainActivity extends Activity {
     private volatile long mPrevStatsReadBytes = 0L;
     private volatile long mPrevStatsWallMs = 0L;
     private volatile double mSmoothedBps = 0d;
+    private final long[] mStatsRingTimes = new long[4];
+    private final long[] mStatsRingBytes = new long[4];
+    private int mStatsRingIdx = 0;
+    private int mStatsRingCount = 0;
     private volatile long mSubtitleLoadSeq = 0;
     private volatile long mVlcPlaySeq = 0;
     private volatile long mPendingStartSeekMs = 0;
@@ -145,7 +149,7 @@ public class MainActivity extends Activity {
         if (mDefaultHttpUserAgent != null) {
             return mDefaultHttpUserAgent;
         }
-        String ver = "1.5.1";
+        String ver = "1.5.2";
         try {
             String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (pkgVer != null && !pkgVer.trim().isEmpty()) {
@@ -176,8 +180,8 @@ public class MainActivity extends Activity {
     // =========================================================================
     // IN-APP OTA WEB ASSET UPDATER & APK INSTALLER STATE
     // =========================================================================
-    private static final String BUNDLED_WEB_VERSION = "1.5.1";
-    private static final int BUNDLED_WEB_BUILD = 3;
+    private static final String BUNDLED_WEB_VERSION = "1.5.2";
+    private static final int BUNDLED_WEB_BUILD = 4;
     private static final String OTA_PREFS_NAME = "streamsutra_ota";
     private static final String OTA_DEFAULT_MANIFEST_URL = "https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json";
     private static final String OTA_FALLBACK_MANIFEST_URL = "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/ota_manifest.json";
@@ -1088,7 +1092,7 @@ public class MainActivity extends Activity {
                 return;
             }
             long now = System.currentTimeMillis();
-            long stallTimeoutMs = (mLastVlcIsSeekable || "vod".equals(mLastVlcBufferProfile))
+            long stallTimeoutMs = (mLastVlcIsSeekable || "vod".equals(mLastVlcBufferProfile) || "vod-shield".equals(mLastVlcBufferProfile))
                 ? PTS_STALL_TIMEOUT_VOD_MS
                 : PTS_STALL_TIMEOUT_MS;
             if (mLastPtsWallMs > 0 && (now - mLastPtsWallMs) > stallTimeoutMs) {
@@ -1096,7 +1100,9 @@ public class MainActivity extends Activity {
                 mLastPtsWallMs = now;
                 if (mPtsWatchdogRetries < 3) {
                     mPtsWatchdogRetries++;
-                    if ("fast-zap".equals(mLastVlcBufferProfile)) {
+                    if ("vod".equals(mLastVlcBufferProfile)) {
+                        mLastVlcBufferProfile = "vod-shield";
+                    } else if ("fast-zap".equals(mLastVlcBufferProfile)) {
                         mLastVlcBufferProfile = "jitter-shield";
                     }
                     AppLogger.log("LibVLC-Watchdog", "PTS stalled for " + stalledMs + "ms (retry " + mPtsWatchdogRetries + "/3, profile=" + mLastVlcBufferProfile + "), triggering clean auto-reconnect");
@@ -1390,18 +1396,23 @@ public class MainActivity extends Activity {
                 if (stats == null || !mVlcActive || seqSnapshot != mVlcPlaySeq) return;
                 long nowMs = System.currentTimeMillis();
                 long unsignedRead = stats.readBytes & 0xFFFFFFFFL;
-                if (mPrevStatsWallMs > 0L && nowMs > mPrevStatsWallMs) {
-                    long dtMs = nowMs - mPrevStatsWallMs;
-                    long deltaBytes = (unsignedRead >= mPrevStatsReadBytes) ? (unsignedRead - mPrevStatsReadBytes) : 0L;
-                    double instantBps = (deltaBytes * 1000.0) / Math.max(250L, dtMs);
-                    if (instantBps <= 0d && dtMs < 2000L) {
-                        mSmoothedBps = mSmoothedBps * 0.55;
-                    } else if (mSmoothedBps <= 0d) {
-                        mSmoothedBps = instantBps;
-                    } else {
-                        mSmoothedBps = (mSmoothedBps * 0.55) + (instantBps * 0.45);
+                double rollingBps = 0d;
+                if (mStatsRingCount > 0) {
+                    int oldestSlot = (mStatsRingCount < mStatsRingTimes.length) ? 0 : mStatsRingIdx;
+                    long oldestTime = mStatsRingTimes[oldestSlot];
+                    long oldestBytes = mStatsRingBytes[oldestSlot];
+                    long spanMs = nowMs - oldestTime;
+                    if (spanMs > 200L && unsignedRead >= oldestBytes) {
+                        rollingBps = ((unsignedRead - oldestBytes) * 1000.0) / (double) spanMs;
+                    } else if (mPrevStatsWallMs > 0L && nowMs > mPrevStatsWallMs && unsignedRead >= mPrevStatsReadBytes) {
+                        rollingBps = ((unsignedRead - mPrevStatsReadBytes) * 1000.0) / (double) (nowMs - mPrevStatsWallMs);
                     }
                 }
+                mStatsRingTimes[mStatsRingIdx] = nowMs;
+                mStatsRingBytes[mStatsRingIdx] = unsignedRead;
+                mStatsRingIdx = (mStatsRingIdx + 1) % mStatsRingTimes.length;
+                if (mStatsRingCount < mStatsRingTimes.length) mStatsRingCount++;
+                mSmoothedBps = rollingBps;
                 mPrevStatsReadBytes = unsignedRead;
                 mPrevStatsWallMs = nowMs;
 
@@ -1531,6 +1542,8 @@ public class MainActivity extends Activity {
             mPrevStatsReadBytes = 0L;
             mPrevStatsWallMs = System.currentTimeMillis();
             mSmoothedBps = 0d;
+            mStatsRingIdx = 0;
+            mStatsRingCount = 0;
             mVlcAspectMode = (aspectMode != null && !aspectMode.isEmpty()) ? aspectMode : "contain";
         if (mWebView != null) {
                 if (!mIsInPiP) mWebView.setVisibility(View.VISIBLE);
@@ -1570,7 +1583,8 @@ public class MainActivity extends Activity {
             final String finalUa = (customUa != null && !customUa.isEmpty())
                 ? customUa
                 : "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
-            final String finalRef = customRef;
+            final boolean isPresignedCloudStorage = cleanUrl.contains("X-Amz-Signature=") || cleanUrl.contains("r2.cloudflarestorage.com");
+            final String finalRef = isPresignedCloudStorage ? null : customRef;
             final String safeTitle = mLastVlcTitle;
 
             mVlcVideoW = 0;
@@ -1610,9 +1624,18 @@ public class MainActivity extends Activity {
                         if (playSeq != mVlcPlaySeq || !mVlcActive) return;
                         media = new Media(libVlc, Uri.parse(cleanUrl));
                         media.setHWDecoderEnabled(true, false);
-                        if ("vod".equals(effectiveProfile)) {
-                            media.addOption(":network-caching=2500");
-                            media.addOption(":file-caching=1500");
+                        if ("vod-shield".equals(effectiveProfile)) {
+                            media.addOption(":network-caching=12000");
+                            media.addOption(":file-caching=3500");
+                            media.addOption(":prefetch-buffer-size=65536");
+                            media.addOption(":prefetch-read-size=1048576");
+                            media.addOption(":prefetch-seek-threshold=2097152");
+                        } else if ("vod".equals(effectiveProfile)) {
+                            media.addOption(":network-caching=6000");
+                            media.addOption(":file-caching=2500");
+                            media.addOption(":prefetch-buffer-size=49152");
+                            media.addOption(":prefetch-read-size=524288");
+                            media.addOption(":prefetch-seek-threshold=1048576");
                         } else if ("jitter-shield".equals(effectiveProfile)) {
                             media.addOption(":network-caching=2000");
                             media.addOption(":live-caching=1800");
@@ -1683,6 +1706,8 @@ public class MainActivity extends Activity {
         mPrevStatsReadBytes = 0L;
         mPrevStatsWallMs = 0L;
         mSmoothedBps = 0d;
+        mStatsRingIdx = 0;
+        mStatsRingCount = 0;
         stopNetStatsTicker();
         stopOpeningWatchdog();
         stopPtsWatchdog();
@@ -2355,7 +2380,7 @@ public class MainActivity extends Activity {
                 return (Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : pi.versionCode;
             }
         } catch (Exception ignored) {}
-        return 7L;
+        return 8L;
     }
 
     private static String normalizeAssetPath(String rawPath) {

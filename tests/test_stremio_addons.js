@@ -434,7 +434,7 @@ test('11. MainActivity.java implements ONC memory firewall, setKeepScreenOn, Lib
     // Upgrade 1: 3-profile caching & PTS watchdog
     assert.ok(javaSrc.includes(':network-caching=750') && javaSrc.includes(':live-caching=600'));
     assert.ok(javaSrc.includes(':network-caching=2000') && javaSrc.includes(':live-caching=1800'));
-    assert.ok(javaSrc.includes(':network-caching=2500') && javaSrc.includes(':file-caching=1500'));
+    assert.ok(javaSrc.includes(':network-caching=6000') && javaSrc.includes(':file-caching=2500') && javaSrc.includes(':prefetch-buffer-size=49152'));
     assert.ok(javaSrc.includes('PTS_STALL_TIMEOUT_MS = 4500L'));
     assert.ok(javaSrc.includes('MediaPlayer.Event.TimeChanged'));
 
@@ -1332,8 +1332,8 @@ test('26. No startup auto-play, keep playing across Back navigation, duplicate/w
     assert.ok(/\.rail-header\s*\{[\s\S]*?flex-wrap:\s*nowrap;/.test(html), '.rail-header aligns badge inline without wrapping');
     assert.ok(javaSrc.includes('mSeekVerifyRetriesForSeq'));
     assert.ok(javaSrc.includes('maybeRetryPendingStartSeek'));
-    assert.ok(manifestXml.includes('android:versionCode="7"'));
-    assert.ok(manifestXml.includes('android:versionName="1.5.1"'));
+    assert.ok(manifestXml.includes('android:versionCode="8"'));
+    assert.ok(manifestXml.includes('android:versionName="1.5.2"'));
 });
 
 test('27. TheIntroDB v4 integration resolves intro/recap/preview/credits, handles 404/429 & feeds VOD overlays', async () => {
@@ -1846,6 +1846,8 @@ test('33. Top-left stream download speed & % downloaded HUD across LibVLC and HL
     assert.ok(html.includes('id="streamNetworkBadge"'));
     assert.ok(/\.stream-network-badge\s*\{[\s\S]*?top:\s*10px;[\s\S]*?left:\s*10px;[\s\S]*?z-index:\s*300;/.test(css));
     assert.ok(java.includes('mCurrentVlcMedia.getStats()') && java.includes('probeVlcContentLengthAsync') && java.includes('window.onStreamNetworkStats'));
+    assert.ok(java.includes(':prefetch-buffer-size=49152') && java.includes('vod-shield') && java.includes('mStatsRingTimes'));
+    assert.ok(java.includes('isPresignedCloudStorage'));
     assert.ok(html.includes('Hls.Events.FRAG_LOADED') && html.includes('updateWebViewNetworkBadge'));
 
     const netMatch = html.match(/window\.__webStreamNetStats = \{[\s\S]*?window\.resetStreamNetworkBadge = resetStreamNetworkBadge;/);
