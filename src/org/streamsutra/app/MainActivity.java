@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
     private final ExecutorService mVlcEngineExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mUpdaterExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mNetStatsExecutor = Executors.newSingleThreadExecutor();
+    private final VodRangeProxy mVodRangeProxy = new VodRangeProxy();
     private volatile long mVlcTotalBytes = -1L;
     private volatile long mPrevStatsReadBytes = 0L;
     private volatile long mPrevStatsWallMs = 0L;
@@ -149,7 +150,7 @@ public class MainActivity extends Activity {
         if (mDefaultHttpUserAgent != null) {
             return mDefaultHttpUserAgent;
         }
-        String ver = "1.5.2";
+        String ver = "1.5.3";
         try {
             String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (pkgVer != null && !pkgVer.trim().isEmpty()) {
@@ -180,8 +181,8 @@ public class MainActivity extends Activity {
     // =========================================================================
     // IN-APP OTA WEB ASSET UPDATER & APK INSTALLER STATE
     // =========================================================================
-    private static final String BUNDLED_WEB_VERSION = "1.5.2";
-    private static final int BUNDLED_WEB_BUILD = 4;
+    private static final String BUNDLED_WEB_VERSION = "1.5.3";
+    private static final int BUNDLED_WEB_BUILD = 5;
     private static final String OTA_PREFS_NAME = "streamsutra_ota";
     private static final String OTA_DEFAULT_MANIFEST_URL = "https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json";
     private static final String OTA_FALLBACK_MANIFEST_URL = "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/ota_manifest.json";
@@ -1085,6 +1086,10 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static boolean isVodBufferProfile(String profile) {
+        return "vod".equals(profile) || "vod-shield".equals(profile);
+    }
+
     private final Runnable mPtsWatchdogRunnable = new Runnable() {
         @Override
         public void run() {
@@ -1092,7 +1097,7 @@ public class MainActivity extends Activity {
                 return;
             }
             long now = System.currentTimeMillis();
-            long stallTimeoutMs = (mLastVlcIsSeekable || "vod".equals(mLastVlcBufferProfile) || "vod-shield".equals(mLastVlcBufferProfile))
+            long stallTimeoutMs = (mLastVlcIsSeekable || isVodBufferProfile(mLastVlcBufferProfile))
                 ? PTS_STALL_TIMEOUT_VOD_MS
                 : PTS_STALL_TIMEOUT_MS;
             if (mLastPtsWallMs > 0 && (now - mLastPtsWallMs) > stallTimeoutMs) {
@@ -1132,8 +1137,8 @@ public class MainActivity extends Activity {
                 if ("fast-zap".equals(mLastVlcBufferProfile)) {
                     mLastVlcBufferProfile = "jitter-shield";
                 }
-                AppLogger.log("LibVLC-Watchdog", "Initial Opening timeout (>9s), retrying with profile=" + mLastVlcBufferProfile);
-                long resumeSec = "vod".equals(mLastVlcBufferProfile) ? mLastVlcStartSec : 0;
+                AppLogger.log("LibVLC-Watchdog", "Initial Opening timeout (profile=" + mLastVlcBufferProfile + "), retrying");
+                long resumeSec = isVodBufferProfile(mLastVlcBufferProfile) ? mLastVlcStartSec : 0;
                 startVlcPlaybackInternal(mLastVlcRawUrl, mLastVlcTitle, resumeSec, mVlcAspectMode, mVlcRetriedNoRef, mLastVlcBufferProfile);
             } else {
                 AppLogger.log("LibVLC-Watchdog", "Initial Opening timed out after retry, emitting error");
@@ -1146,7 +1151,7 @@ public class MainActivity extends Activity {
 
     private void startOpeningWatchdog() {
         mWatchdogHandler.removeCallbacks(mOpeningWatchdogRunnable);
-        long timeoutMs = "vod".equals(mLastVlcBufferProfile) ? OPENING_TIMEOUT_VOD_MS : OPENING_TIMEOUT_MS;
+        long timeoutMs = isVodBufferProfile(mLastVlcBufferProfile) ? OPENING_TIMEOUT_VOD_MS : OPENING_TIMEOUT_MS;
         mWatchdogHandler.postDelayed(mOpeningWatchdogRunnable, timeoutMs);
     }
 
@@ -1395,7 +1400,11 @@ public class MainActivity extends Activity {
                 }
                 if (stats == null || !mVlcActive || seqSnapshot != mVlcPlaySeq) return;
                 long nowMs = System.currentTimeMillis();
-                long unsignedRead = stats.readBytes & 0xFFFFFFFFL;
+                long vlcRead = stats.readBytes & 0xFFFFFFFFL;
+                VodRangeProxy.Session proxySess = mVodRangeProxy.getActiveSession();
+                long unsignedRead = (proxySess != null && !proxySess.closed && proxySess.playSeq == seqSnapshot)
+                    ? Math.max(proxySess.upstreamBytesRead.get(), vlcRead)
+                    : vlcRead;
                 double rollingBps = 0d;
                 if (mStatsRingCount > 0) {
                     int oldestSlot = (mStatsRingCount < mStatsRingTimes.length) ? 0 : mStatsRingIdx;
@@ -1597,9 +1606,9 @@ public class MainActivity extends Activity {
                     mVlcPlayer.setScale(0f);
                 } catch (Exception ignored) {}
             }
+            mVodRangeProxy.closeActiveSession();
             startOpeningWatchdog();
             startNetStatsTicker();
-            probeVlcContentLengthAsync(playSeq, cleanUrl, finalUa, finalRef);
 
             mVlcEngineExecutor.execute(() -> {
                 final MediaPlayer player = mVlcPlayer;
@@ -1615,6 +1624,28 @@ public class MainActivity extends Activity {
                     if (playSeq != mVlcPlaySeq || !mVlcActive || player.isReleased()) {
                         return;
                     }
+                    String playbackUri = cleanUrl;
+                    String cleanLower = cleanUrl.toLowerCase(Locale.US);
+                    boolean isHttpVod = isVodBufferProfile(effectiveProfile)
+                        && (cleanLower.startsWith("http://") || cleanLower.startsWith("https://"))
+                        && !cleanLower.contains(".m3u8")
+                        && !cleanLower.contains(".mpd");
+                    if (isHttpVod) {
+                        VodRangeProxy.ProbeResult probe = VodRangeProxy.probeRangeSupport(cleanUrl, finalUa, finalRef);
+                        if (playSeq != mVlcPlaySeq || !mVlcActive) return;
+                        if (probe.totalBytes > 0L) {
+                            mVlcTotalBytes = probe.totalBytes;
+                        }
+                        if (probe.supportsRanges && mVodRangeProxy.ensureStarted()) {
+                            mVodRangeProxy.openSession(playSeq, cleanUrl, probe.resolvedUrl, finalUa, finalRef, probe.totalBytes);
+                            playbackUri = mVodRangeProxy.buildLocalStreamUrl(playSeq);
+                            AppLogger.log("VodProxy", "Chunked 4 MiB range proxy active (size=" + probe.totalBytes + " bytes)");
+                        } else if (probe.resolvedUrl != null && !probe.resolvedUrl.isEmpty()) {
+                            playbackUri = probe.resolvedUrl;
+                        }
+                    } else if (!"vod".equals(effectiveProfile) && !"vod-shield".equals(effectiveProfile)) {
+                        probeVlcContentLengthAsync(playSeq, cleanUrl, finalUa, finalRef);
+                    }
                     Media media;
                     synchronized (mVlcMediaLock) {
                         if (mCurrentVlcMedia != null) {
@@ -1622,7 +1653,7 @@ public class MainActivity extends Activity {
                             mCurrentVlcMedia = null;
                         }
                         if (playSeq != mVlcPlaySeq || !mVlcActive) return;
-                        media = new Media(libVlc, Uri.parse(cleanUrl));
+                        media = new Media(libVlc, Uri.parse(playbackUri));
                         media.setHWDecoderEnabled(true, false);
                         if ("vod-shield".equals(effectiveProfile)) {
                             media.addOption(":network-caching=12000");
@@ -1708,6 +1739,7 @@ public class MainActivity extends Activity {
         mSmoothedBps = 0d;
         mStatsRingIdx = 0;
         mStatsRingCount = 0;
+        mVodRangeProxy.closeActiveSession();
         stopNetStatsTicker();
         stopOpeningWatchdog();
         stopPtsWatchdog();
@@ -2380,7 +2412,7 @@ public class MainActivity extends Activity {
                 return (Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : pi.versionCode;
             }
         } catch (Exception ignored) {}
-        return 8L;
+        return 9L;
     }
 
     private static String normalizeAssetPath(String rawPath) {
@@ -3393,6 +3425,7 @@ public class MainActivity extends Activity {
         mVlcIsPlaying = false;
         mSubtitleExecutor.shutdownNow();
         mNetStatsExecutor.shutdownNow();
+        mVodRangeProxy.shutdown();
         mWatchdogHandler.removeCallbacksAndMessages(null);
         final MediaPlayer playerToRelease = mVlcPlayer;
         final LibVLC libToRelease = mLibVlc;

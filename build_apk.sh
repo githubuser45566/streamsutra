@@ -40,7 +40,7 @@ if [ -n "${STREAMSUTRA_KEYSTORE:-}" ]; then
 fi
 
 echo "=========================================================="
-echo "StreamSutra Standalone Android APK Builder (v1.5.2)"
+echo "StreamSutra Standalone Android APK Builder (v1.5.3)"
 echo "Build Mode: ${SIGN_MODE}-signed APK"
 echo "Work Dir  : $APP_DIR"
 echo "=========================================================="
@@ -157,7 +157,7 @@ if [ -d "/sdcard/Download" ] && [ -w "/sdcard/Download" ]; then
 fi
 
 echo "=========================================================="
-echo "SUCCESS: StreamSutra v1.5.2 (${SIGN_MODE}-signed APK) verified!"
+echo "SUCCESS: StreamSutra v1.5.3 (${SIGN_MODE}-signed APK) verified!"
 echo "APK Output: $OUT_APK"
 ls -lh "$OUT_APK" /sdcard/Download/StreamSutra/StreamSutra.apk 2>/dev/null || ls -lh "$OUT_APK"
 echo "=========================================================="

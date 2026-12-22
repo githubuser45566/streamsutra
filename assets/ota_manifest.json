@@ -1,15 +1,15 @@
 {
-  "webVersion": "1.5.2",
-  "webBuild": 4,
-  "minNativeVersionCode": 8,
-  "updatedAt": "2026-12-22T13:42:10.626Z",
-  "notes": "v1.5.2 (webBuild 4): Sustained 48-64 MiB VOD prefetch, rolling speed window & R2 instant play",
+  "webVersion": "1.5.3",
+  "webBuild": 5,
+  "minNativeVersionCode": 9,
+  "updatedAt": "2026-12-22T13:53:50.144Z",
+  "notes": "v1.5.3 (webBuild 5): 4 MiB chunked VOD range proxy & fixed vod-shield opening timeout",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "dc7305d538222b88c965fc65e4e44f37715f1d060fceb357173353308a72c2e3",
-      "bytes": 575663
+      "sha256": "aa45fbb9b467d34562c4cbbd45463e70fbc8a665ef472bb12dcc504e69769281",
+      "bytes": 576479
     },
     {
       "path": "styles/app.css",

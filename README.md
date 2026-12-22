@@ -9,7 +9,7 @@
 [![Third-Party Notices](https://img.shields.io/badge/Third--Party-LGPL--2.1%2B%20%7C%20Apache--2.0%20%7C%20MIT-informational.svg)](THIRD_PARTY_NOTICES.md)
 [![Android](https://img.shields.io/badge/Android-5.0%2B%20(API%2021--34)-green.svg)](AndroidManifest.xml)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-lightgrey.svg)](libs/jni/arm64-v8a/)
-[![Version](https://img.shields.io/badge/Version-1.5.2-orange.svg)](AndroidManifest.xml)
+[![Version](https://img.shields.io/badge/Version-1.5.3-orange.svg)](AndroidManifest.xml)
 [![APK Size](https://img.shields.io/badge/APK%20Size-~20%20MB-success.svg)](#building-from-source)
 
 ---

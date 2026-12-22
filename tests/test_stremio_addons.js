@@ -1332,8 +1332,8 @@ test('26. No startup auto-play, keep playing across Back navigation, duplicate/w
     assert.ok(/\.rail-header\s*\{[\s\S]*?flex-wrap:\s*nowrap;/.test(html), '.rail-header aligns badge inline without wrapping');
     assert.ok(javaSrc.includes('mSeekVerifyRetriesForSeq'));
     assert.ok(javaSrc.includes('maybeRetryPendingStartSeek'));
-    assert.ok(manifestXml.includes('android:versionCode="8"'));
-    assert.ok(manifestXml.includes('android:versionName="1.5.2"'));
+    assert.ok(manifestXml.includes('android:versionCode="9"'));
+    assert.ok(manifestXml.includes('android:versionName="1.5.3"'));
 });
 
 test('27. TheIntroDB v4 integration resolves intro/recap/preview/credits, handles 404/429 & feeds VOD overlays', async () => {
@@ -1848,6 +1848,9 @@ test('33. Top-left stream download speed & % downloaded HUD across LibVLC and HL
     assert.ok(java.includes('mCurrentVlcMedia.getStats()') && java.includes('probeVlcContentLengthAsync') && java.includes('window.onStreamNetworkStats'));
     assert.ok(java.includes(':prefetch-buffer-size=49152') && java.includes('vod-shield') && java.includes('mStatsRingTimes'));
     assert.ok(java.includes('isPresignedCloudStorage'));
+    const proxyJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/VodRangeProxy.java'), 'utf8');
+    assert.ok(java.includes('mVodRangeProxy.openSession') && java.includes('isVodBufferProfile(mLastVlcBufferProfile)'));
+    assert.ok(proxyJava.includes('CHUNK_SIZE_BYTES = 4 * 1024 * 1024') && proxyJava.includes('Expected 206 Partial Content'));
     assert.ok(html.includes('Hls.Events.FRAG_LOADED') && html.includes('updateWebViewNetworkBadge'));
 
     const netMatch = html.match(/window\.__webStreamNetStats = \{[\s\S]*?window\.resetStreamNetworkBadge = resetStreamNetworkBadge;/);
