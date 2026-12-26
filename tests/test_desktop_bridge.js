@@ -196,3 +196,12 @@ test('D7. Manual pause stays paused during live HLS FRAG_BUFFERED and logs playe
     assert.ok(html.includes("[Player] Video event: pause"), 'player pause event must log to diagnostic log');
     assert.ok(html.includes("[LiveTV] Selecting channel:"), 'channel switches must log to diagnostic log');
 });
+
+test('D8. Desktop auto-hands off MKV/extensionless streams to VLC and allows PiP pause', () => {
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    assert.ok(html.includes('function requiresDesktopExternalVlc'), 'desktop VLC format handoff helper missing');
+    assert.ok(html.includes('window.__vlcAutoLaunchedForUrl = currentPlayUrl'), 'video:error must debounce VLC failover');
+    assert.ok(html.includes('!isDesktopApp() && document.body.classList.contains(\'is-pip\')'), 'desktop PiP pause must stay paused');
+    assert.ok(mainSrc.includes('lastVlcLaunchUrl'), 'main.js must debounce rapid duplicate VLC launches');
+});

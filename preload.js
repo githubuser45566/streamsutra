@@ -352,9 +352,11 @@ window.addEventListener('DOMContentLoaded', () => {
 
     document.body.addEventListener('dblclick', (e) => {
         if (document.body.classList.contains('is-pip') && !e.target.closest('button, input, select')) {
+            e.preventDefault();
+            e.stopPropagation();
             AndroidBridge.enterPiPMode();
         }
-    });
+    }, true);
 
     const desktopStyle = document.createElement('style');
     desktopStyle.textContent = `

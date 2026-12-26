@@ -791,10 +791,18 @@ function setupIPC() {
         }
     });
 
-    // VLC & External Player Integration (with WebTorrent magnet bridge)
+    // VLC & External Player Integration (with WebTorrent magnet bridge + double-spawn debounce)
+    let lastVlcLaunchUrl = '';
+    let lastVlcLaunchAt = 0;
     appIpc.on('app:open-in-vlc', async (_event, payload = {}) => {
         const { url, title } = payload || {};
         if (!url || typeof url !== 'string' || url.length > 8192 || !/^(https?:|magnet:)/i.test(url)) return;
+        const now = Date.now();
+        if (url === lastVlcLaunchUrl && (now - lastVlcLaunchAt) < 1500) {
+            return;
+        }
+        lastVlcLaunchUrl = url;
+        lastVlcLaunchAt = now;
 
         if (url.startsWith('magnet:')) {
             clipboard.writeText(url);

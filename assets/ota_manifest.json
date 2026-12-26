@@ -1,15 +1,15 @@
 {
   "webVersion": "1.5.4",
-  "webBuild": 10,
+  "webBuild": 11,
   "minNativeVersionCode": 9,
-  "updatedAt": "2026-12-26T15:38:12.158Z",
-  "notes": "v1.5.4 (webBuild 10): Multi-platform Desktop Linux Electron runtime, StreamSutra branding, top header nav & live pause/log fixes",
+  "updatedAt": "2026-12-26T15:46:30.921Z",
+  "notes": "v1.5.4 (webBuild 11): Desktop VLC handoff for MKV/extensionless streams, PiP pause fix & dblclick restore",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "93bfd7fdc2550a09cebd3d1a30d9af53315f3bca29e90d70321659d6986d4de2",
-      "bytes": 632513
+      "sha256": "03fe602d9f21696e2530add5d6d3191e32d266f7815517cd0ffbc7780281abaf",
+      "bytes": 635662
     },
     {
       "path": "styles/app.css",

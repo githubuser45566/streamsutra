@@ -2239,7 +2239,7 @@
 
         // Initialize App with robust error shielding
         const APP_VERSION = '1.5.4';
-        const WEB_BUILD = 10;
+        const WEB_BUILD = 11;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
         const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
         let __manualUpdateCheckInFlight = false;
@@ -4845,11 +4845,42 @@
             }
         }
 
+        function requiresDesktopExternalVlc(url, channel) {
+            if (!isDesktopApp()) return false;
+            if (window.AndroidBridge && typeof window.AndroidBridge.vlcPlay === 'function') return false;
+            const str = String(url || '').trim();
+            if (!str) return false;
+            if (/^(rtsp|rtmp|udp|rtp|mms):\/\//i.test(str)) return true;
+            let decoded = str;
+            try { decoded = decodeURIComponent(str); } catch (e) {}
+            if (/\.(mkv|avi|wmv|flv|ts|mpd)(\?|$|#)/i.test(str) || /\.(mkv|avi|wmv|flv|ts|mpd)(\?|$|#)/i.test(decoded)) return true;
+            if (/\/(stream\/channelid|live\/mpd)\//i.test(str) || /:(9981|34400)\/(live|stream|play)\//i.test(str)) return true;
+            if (/[?&]profile=pass\b/i.test(str)) return true;
+            if (/[?&](__ua|__ref|__proxy|__hdrs)=/i.test(str)) return true;
+            if (typeof channel === 'object' && channel && (channel.userAgent || channel.referer || channel.headers || channel.nonCors || channel.corsBlocked)) return true;
+            return false;
+        }
+
         function launchArtplayerMedia({ url, rawUrl = '', title, isLive = true, channel = null, startAt = 0 }) {
             currentPlayUrl = url;
             currentRawPlayUrl = rawUrl || stripInternalProxyQuery(url);
             currentArtTitle = title || '';
+            window.__vlcAutoLaunchedForUrl = '';
             artPendingSeek = (!isLive && startAt > 2) ? Math.floor(startAt) : 0;
+
+            if (requiresDesktopExternalVlc(url, channel)
+                && window.AndroidBridge
+                && typeof window.AndroidBridge.openInVlc === 'function'
+                && (!window.AndroidBridge.isPackageInstalled || window.AndroidBridge.isPackageInstalled('org.videolan.vlc'))) {
+                if (hls) { try { hls.stopLoad(); hls.detachMedia(); hls.destroy(); } catch (e) {} hls = null; }
+                if (video) { try { video.pause(); } catch (e) {} }
+                const targetUrl = currentRawPlayUrl || url;
+                window.__vlcAutoLaunchedForUrl = url;
+                showOverlay(`🎬 Format requires VLC — Launched "${title || 'Stream'}" in VLC`, true);
+                console.info(`[DesktopVLC] Auto-launching VLC for ${title || 'Stream'} (${targetUrl})`);
+                window.AndroidBridge.openInVlc(targetUrl, title || 'Stream');
+                return;
+            }
             const curTidbKey = (!isLive && typeof getTidbSessionCacheKey === 'function' && typeof activeStreamSession !== 'undefined')
                 ? getTidbSessionCacheKey(activeStreamSession)
                 : '';
@@ -5098,7 +5129,7 @@
                         if (window.AndroidBridge && typeof window.AndroidBridge.setPlaybackKeepScreenOn === 'function') {
                             window.AndroidBridge.setPlaybackKeepScreenOn(false);
                         }
-                        if (document.body.classList.contains('is-pip') && video && video.paused) {
+                        if (!isDesktopApp() && document.body.classList.contains('is-pip') && video && video.paused) {
                             video.play().catch(() => {});
                         }
                     });
@@ -5123,8 +5154,22 @@
                         attachArtHudOverdrawObserver(art);
                     }
                     art.on('video:error', () => {
+                        const errCode = video && video.error ? Number(video.error.code || 0) : 0;
                         const errDetail = video && video.error ? `: ${video.error.code} ${video.error.message || ''}` : '';
                         console.warn(`[Player] Video error${errDetail}`);
+                        if (isDesktopApp()
+                            && (errCode === 3 || errCode === 4)
+                            && currentPlayUrl
+                            && window.__vlcAutoLaunchedForUrl !== currentPlayUrl
+                            && window.AndroidBridge
+                            && typeof window.AndroidBridge.openInVlc === 'function'
+                            && (!window.AndroidBridge.isPackageInstalled || window.AndroidBridge.isPackageInstalled('org.videolan.vlc'))) {
+                            window.__vlcAutoLaunchedForUrl = currentPlayUrl;
+                            const targetUrl = currentRawPlayUrl || currentPlayUrl;
+                            showOverlay(`🎬 Unsupported format in built-in player — Opened in VLC`, true);
+                            window.AndroidBridge.openInVlc(targetUrl, currentArtTitle || (currentChannel ? currentChannel.title : 'Stream'));
+                            return;
+                        }
                         if (!window.__vlcNativeState.active && activeStreamSession && currentPlayUrl) {
                             showOverlay(`⚠️ Format unsupported in WebView — Tap "Open in VLC" to play smoothly`, true);
                         }
