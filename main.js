@@ -33,8 +33,6 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('enable-features', 'DnsOverHttps');
 app.commandLine.appendSwitch('dns-over-https-mode', 'secure');
 app.commandLine.appendSwitch('dns-over-https-templates', 'https://cloudflare-dns.com/dns-query');
-app.commandLine.appendSwitch('disable-features', 'IsolateOrigins,site-per-process');
-app.commandLine.appendSwitch('disable-site-isolation');
 
 let mainWindow = null;
 let jioLoginWin = null;
@@ -285,6 +283,11 @@ function startLocalServer() {
     return new Promise((resolve, reject) => {
         httpServer = http.createServer((req, res) => {
             const appOrigin = `http://127.0.0.1:${serverPort}`;
+            if (serverPort && req.headers.host !== `127.0.0.1:${serverPort}`) {
+                res.writeHead(403, { 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff' });
+                res.end('Forbidden');
+                return;
+            }
             if (req.headers.origin === appOrigin) {
                 res.setHeader('Access-Control-Allow-Origin', appOrigin);
                 res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
@@ -316,6 +319,15 @@ function startLocalServer() {
                 ? otaManager.resolveAssetFile(reqPath)
                 : path.resolve(ASSETS_DIR, `.${reqPath}`);
 
+            if (!otaManager) {
+                const assetRoot = path.resolve(ASSETS_DIR);
+                if (!filePath || !filePath.startsWith(assetRoot + path.sep)) {
+                    res.writeHead(403, { 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff' });
+                    res.end('Forbidden');
+                    return;
+                }
+            }
+
             if (!filePath) {
                 res.writeHead(403);
                 res.end('Forbidden');
@@ -331,11 +343,20 @@ function startLocalServer() {
 
                 const ext = path.extname(filePath).toLowerCase();
                 const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-                res.writeHead(200, {
+                const etag = `W/"${stats.size.toString(16)}-${Math.trunc(stats.mtimeMs).toString(16)}"`;
+                const responseHeaders = {
                     'Content-Type': contentType,
                     'X-Content-Type-Options': 'nosniff',
-                    'Cache-Control': 'no-cache'
-                });
+                    'Referrer-Policy': 'no-referrer',
+                    'Cache-Control': 'no-cache',
+                    'ETag': etag,
+                    'Last-Modified': stats.mtime.toUTCString()
+                };
+                if (req.headers['if-none-match'] === etag) {
+                    res.writeHead(304, responseHeaders);
+                    return res.end();
+                }
+                res.writeHead(200, responseHeaders);
                 if (req.method === 'HEAD') return res.end();
                 fs.createReadStream(filePath).on('error', () => {
                     if (!res.headersSent) res.writeHead(500);
@@ -395,9 +416,11 @@ function createWindow() {
             webSecurity: true,
             allowRunningInsecureContent: false,
             contextIsolation: true,
+            sandbox: true,
             nodeIntegration: false,
             backgroundThrottling: false,
-            devTools: true
+            webviewTag: false,
+            devTools: !app.isPackaged
         }
     });
 
@@ -1054,7 +1077,15 @@ function setupIPC() {
             title: 'JioTV Go Login (OTP)',
             autoHideMenuBar: true,
             backgroundColor: '#111827',
-            webPreferences: { nodeIntegration: false, contextIsolation: true }
+            webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false }
+        });
+        jioLoginWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        jioLoginWin.webContents.on('will-navigate', (event, navigationUrl) => {
+            try {
+                if (new URL(navigationUrl).origin !== `http://${JIOTV_HOST}:${JIOTV_PORT}`) event.preventDefault();
+            } catch (e) {
+                event.preventDefault();
+            }
         });
         jioLoginWin.loadURL(loginUrl);
         jioLoginWin.webContents.on('did-finish-load', () => {
@@ -1071,11 +1102,30 @@ function setupIPC() {
 
     appIpc.handle('app:jiotv-fetch-playlist', async (_event, queryParams) => {
         return new Promise((resolve) => {
-            const qs = queryParams ? `?${queryParams}` : '?q=high&c=split';
-            const fetchUrl = `http://${JIOTV_HOST}:${JIOTV_PORT}/channels?type=m3u${qs.startsWith('?') ? qs.replace('?', '&') : '&' + qs}`;
+            const suppliedQuery = typeof queryParams === 'string' && queryParams.length <= 2048
+                ? queryParams.replace(/^\?/, '')
+                : 'q=high&c=split';
+            const params = new URLSearchParams(suppliedQuery);
+            params.set('type', 'm3u');
+            const fetchUrl = `http://${JIOTV_HOST}:${JIOTV_PORT}/channels?${params.toString()}`;
+            const allowedOrigin = `http://${JIOTV_HOST}:${JIOTV_PORT}`;
             function doFetch(urlStr, redirects = 0) {
                 if (redirects > 5) return resolve({ success: false, error: 'Too many redirects' });
-                const parsed = new URL(urlStr);
+                let parsed;
+                try {
+                    parsed = new URL(urlStr);
+                    if (parsed.origin !== allowedOrigin || parsed.protocol !== 'http:') {
+                        return resolve({ success: false, error: 'Playlist redirect left the local JioTV service' });
+                    }
+                } catch (e) {
+                    return resolve({ success: false, error: 'Invalid local playlist URL' });
+                }
+                let settled = false;
+                const finish = (result) => {
+                    if (settled) return;
+                    settled = true;
+                    resolve(result);
+                };
                 const req = http.get({
                     host: parsed.hostname,
                     port: parsed.port || JIOTV_PORT,
@@ -1084,15 +1134,32 @@ function setupIPC() {
                     timeout: 15000
                 }, (res) => {
                     if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                        return doFetch(new URL(res.headers.location, urlStr).toString(), redirects + 1);
+                        res.resume();
+                        try {
+                            return doFetch(new URL(res.headers.location, urlStr).toString(), redirects + 1);
+                        } catch (e) {
+                            return finish({ success: false, error: 'Invalid playlist redirect' });
+                        }
                     }
-                    if (res.statusCode !== 200) return resolve({ success: false, error: `Server returned HTTP ${res.statusCode}` });
+                    if (res.statusCode !== 200) {
+                        res.resume();
+                        return finish({ success: false, error: `Server returned HTTP ${res.statusCode}` });
+                    }
                     let data = '';
-                    res.on('data', chunk => { data += chunk; });
-                    res.on('end', () => resolve({ success: true, m3u: data }));
+                    let totalBytes = 0;
+                    res.on('data', chunk => {
+                        totalBytes += chunk.length;
+                        if (totalBytes > 8 * 1024 * 1024) {
+                            req.destroy();
+                            return finish({ success: false, error: 'Playlist exceeded the 8 MiB limit' });
+                        }
+                        data += chunk;
+                    });
+                    res.on('end', () => finish({ success: true, m3u: data }));
+                    res.on('error', (e) => finish({ success: false, error: e.message }));
                 });
-                req.on('error', (e) => resolve({ success: false, error: e.message }));
-                req.on('timeout', () => { req.destroy(); resolve({ success: false, error: 'Playlist request timed out' }); });
+                req.on('error', (e) => finish({ success: false, error: e.message }));
+                req.on('timeout', () => { req.destroy(); finish({ success: false, error: 'Playlist request timed out' }); });
             }
             doFetch(fetchUrl);
         });
@@ -1168,6 +1235,7 @@ app.whenReady().then(async () => {
             logger: writeLog
         });
         APP_SESSION = session.fromPartition('persist:streamsutra-main');
+        APP_SESSION.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
         await startLocalServer();
         setupIPC();
         createWindow();

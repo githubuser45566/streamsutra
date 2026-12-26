@@ -77,7 +77,12 @@ function fetchBuffer(urlStr, opts = {}, redirectCount = 0) {
                 res.resume();
                 try {
                     const nextUrl = new URL(res.headers.location, parsed).toString();
-                    return resolve(fetchBuffer(nextUrl, opts, redirectCount + 1));
+                    const nextParsed = new URL(nextUrl);
+                    // Custom authorization/referer headers must not cross an origin redirect.
+                    const nextOpts = nextParsed.origin === parsed.origin
+                        ? opts
+                        : { timeoutMs };
+                    return resolve(fetchBuffer(nextUrl, nextOpts, redirectCount + 1));
                 } catch (err) {
                     return resolve({ ok: false, status, buffer: Buffer.alloc(0), error: err.message });
                 }
