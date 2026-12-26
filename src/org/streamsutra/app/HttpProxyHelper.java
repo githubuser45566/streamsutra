@@ -90,12 +90,34 @@ final class HttpProxyHelper {
         return conn;
     }
 
+    private static String getHeaderIgnoreCase(Map<String, String> headers, String target) {
+        if (headers == null || target == null) return null;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (target.equalsIgnoreCase(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
     static WebResourceResponse tryProxyRequest(WebResourceRequest request, Uri uri) {
         String customUa = uri.getQueryParameter("__ua");
         String customRef = uri.getQueryParameter("__ref");
         String customHdrs = uri.getQueryParameter("__hdrs");
         String proxyFlag = uri.getQueryParameter("__proxy");
         boolean hasExplicitProxy = customUa != null || customRef != null || customHdrs != null || "1".equals(proxyFlag);
+        String origin = request != null ? getHeaderIgnoreCase(request.getRequestHeaders(), "Origin") : null;
+        if (origin != null && !origin.trim().isEmpty() && !"https://streamsutra.app".equalsIgnoreCase(origin.trim())) {
+            MainActivity.AppLogger.log("Security", "Blocked cross-origin proxy request from Origin: " + origin);
+            return null;
+        }
+        if (hasExplicitProxy && request != null) {
+            String ref = getHeaderIgnoreCase(request.getRequestHeaders(), "Referer");
+            if (ref != null && !ref.trim().isEmpty() && !ref.trim().toLowerCase(Locale.US).startsWith("https://streamsutra.app/")) {
+                MainActivity.AppLogger.log("Security", "Blocked explicit proxy request from non-app Referer");
+                return null;
+            }
+        }
         String uPathLower = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.US) : "";
         boolean isStaticImage = uPathLower.endsWith(".png") || uPathLower.endsWith(".jpg")
                 || uPathLower.endsWith(".jpeg") || uPathLower.endsWith(".gif")
@@ -149,7 +171,8 @@ final class HttpProxyHelper {
             }
 
             Map<String, String> headers = new HashMap<>();
-            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Access-Control-Allow-Origin", "https://streamsutra.app");
+            headers.put("Vary", "Origin");
             headers.put("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD");
             headers.put("Access-Control-Allow-Headers", "*");
             String range = boundConn.getHeaderField("Content-Range");

@@ -248,13 +248,17 @@ final class VodRangeProxy {
                     hasRange = true;
                     String sStr = rm.group(1);
                     String eStr = rm.group(2);
-                    if (sStr != null && !sStr.isEmpty()) {
-                        startByte = Long.parseLong(sStr);
-                        endByte = (eStr != null && !eStr.isEmpty()) ? Math.min(total - 1L, Long.parseLong(eStr)) : (total - 1L);
-                    } else if (eStr != null && !eStr.isEmpty()) {
-                        long suffixLen = Long.parseLong(eStr);
-                        startByte = Math.max(0L, total - suffixLen);
-                        endByte = total - 1L;
+                    try {
+                        if (sStr != null && !sStr.isEmpty()) {
+                            startByte = Long.parseLong(sStr);
+                            endByte = (eStr != null && !eStr.isEmpty()) ? Math.min(total - 1L, Long.parseLong(eStr)) : (total - 1L);
+                        } else if (eStr != null && !eStr.isEmpty()) {
+                            long suffixLen = Long.parseLong(eStr);
+                            startByte = Math.max(0L, total - suffixLen);
+                            endByte = total - 1L;
+                        }
+                    } catch (NumberFormatException nfe) {
+                        startByte = -1L;
                     }
                 }
             }
@@ -496,6 +500,9 @@ final class VodRangeProxy {
     }
 
     private static HttpURLConnection openRangeConnection(String urlStr, long startByte, long endByte, Session session) throws IOException {
+        if (!MainActivity.isAllowedHttpUrl(urlStr)) {
+            throw new IOException("Blocked disallowed URL scheme in range proxy");
+        }
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod("GET");
         conn.setInstanceFollowRedirects(false);

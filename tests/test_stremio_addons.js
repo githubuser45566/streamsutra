@@ -1332,8 +1332,8 @@ test('26. No startup auto-play, keep playing across Back navigation, duplicate/w
     assert.ok(/\.rail-header\s*\{[\s\S]*?flex-wrap:\s*nowrap;/.test(html), '.rail-header aligns badge inline without wrapping');
     assert.ok(javaSrc.includes('mSeekVerifyRetriesForSeq'));
     assert.ok(javaSrc.includes('maybeRetryPendingStartSeek'));
-    assert.ok(manifestXml.includes('android:versionCode="10"'));
-    assert.ok(manifestXml.includes('android:versionName="1.5.4"'));
+    assert.ok(manifestXml.includes('android:versionCode="11"'));
+    assert.ok(manifestXml.includes('android:versionName="1.5.5"'));
 });
 
 test('27. TheIntroDB v4 integration resolves intro/recap/preview/credits, handles 404/429 & feeds VOD overlays', async () => {
@@ -2043,4 +2043,49 @@ test('34. Franchise & Universe Engine (Dune, TMDb + Zero-Key Cinemeta, Custom CR
     } finally {
         delete global.localStorage;
     }
+});
+
+test('35. Android WebView bridge token gating, iframe sandbox, OTA host pinning & proxy hardening invariants', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+    const java = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const proxyJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/HttpProxyHelper.java'), 'utf8');
+    const rangeJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/VodRangeProxy.java'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+
+    // Token-gated native bridge instead of raw AndroidBridge exposed to cross-origin iframes
+    assert.ok(!java.includes('addJavascriptInterface(new WebAppInterface(), "AndroidBridge")'));
+    assert.ok(java.includes('addJavascriptInterface(new SecureNativeBridge(), "__ssNative")'));
+    assert.ok(java.includes('MessageDigest.isEqual(') && java.includes('new SecureRandom().nextBytes('));
+    assert.ok(java.includes('if (isMainHtml && !isTopFrame)'));
+    assert.ok(java.includes('if (isMainHtml && isTopFrame)') && java.includes('injectBridgeBootstrap('));
+    assert.ok(java.includes('headers.put("X-Frame-Options", "DENY")'));
+    assert.ok(java.includes('headers.put("Cross-Origin-Resource-Policy", "same-origin")'));
+    assert.ok(!java.includes('headers.put("Access-Control-Allow-Origin", "*")'));
+    assert.ok(java.includes('handleSubframeWebNavigation(request.getUrl().toString())'));
+
+    // Every WebAppInterface public method must be wrapped in SecureNativeBridge & exposed in JS bootstrap
+    const waiBlock = java.slice(java.indexOf('public class WebAppInterface'), java.indexOf('private static String generateBridgeToken'));
+    const snbBlock = java.slice(java.indexOf('private final class SecureNativeBridge'), java.indexOf('private static boolean isAllowedUrlWithSchemes'));
+    const jsBlock = java.slice(java.indexOf('private String buildAndroidBridgeBootstrapJs()'), java.indexOf('private byte[] injectBridgeBootstrap('));
+    for (const m of waiBlock.matchAll(/public\s+(?:void|String|boolean|int)\s+(\w+)\s*\(([^)]*)\)/g)) {
+        const name = m[1];
+        const params = m[2].trim() ? m[2].split(',').length : 0;
+        const snbRegex = new RegExp(`@JavascriptInterface\\s+public\\s+\\w+\\s+${name}\\(([^)]*)\\)`);
+        const snbMatch = snbBlock.match(snbRegex);
+        assert.ok(snbMatch, `SecureNativeBridge must wrap ${name}`);
+        const snbParams = snbMatch[1].trim() ? snbMatch[1].split(',').length : 0;
+        assert.strictEqual(snbParams, params + 1, `SecureNativeBridge.${name} must accept token + ${params} params`);
+        assert.ok(jsBlock.includes(`${name}:function(`), `Bootstrap JS must expose AndroidBridge.${name}`);
+    }
+
+    // OTA & APK update host pinning + lifecycle + proxy bounds
+    assert.ok(java.includes('ALLOWED_UPDATE_HOSTS') && java.includes('if (!isAllowedHttpsUpdateUrl(cur))'));
+    assert.ok(java.includes('mUpdaterExecutor.shutdownNow()') && java.includes('mWebView.removeJavascriptInterface("__ssNative")'));
+    assert.ok(rangeJava.includes('catch (NumberFormatException nfe)') && rangeJava.includes('MainActivity.isAllowedHttpUrl(urlStr)'));
+    assert.ok(proxyJava.includes('Blocked cross-origin proxy request from Origin') && proxyJava.includes('"https://streamsutra.app"'));
+    assert.ok(!proxyJava.includes('headers.put("Access-Control-Allow-Origin", "*")'));
+    assert.ok(/<iframe id="embedPlayerFrame"[^>]*sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"/.test(html));
+    assert.ok(/<iframe id="embedPlayerFrame"[^>]*referrerpolicy="strict-origin-when-cross-origin"/.test(html));
 });

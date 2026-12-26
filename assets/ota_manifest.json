@@ -1,15 +1,15 @@
 {
-  "webVersion": "1.5.4",
-  "webBuild": 11,
+  "webVersion": "1.5.5",
+  "webBuild": 12,
   "minNativeVersionCode": 9,
-  "updatedAt": "2026-12-26T15:46:30.921Z",
-  "notes": "v1.5.4 (webBuild 11): Desktop VLC handoff for MKV/extensionless streams, PiP pause fix & dblclick restore",
+  "updatedAt": "2026-12-26T16:39:27.203Z",
+  "notes": "v1.5.5 (webBuild 12): Android WebView bridge token gating, iframe sandbox, OTA host pinning & proxy hardening",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "03fe602d9f21696e2530add5d6d3191e32d266f7815517cd0ffbc7780281abaf",
-      "bytes": 635662
+      "sha256": "5569169af948dfddc96b002698f1270789ba11abdcbba62e9eafe74e1b14f033",
+      "bytes": 636742
     },
     {
       "path": "styles/app.css",

@@ -65,6 +65,7 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.zip.GZIPInputStream;
 import java.text.SimpleDateFormat;
@@ -82,8 +83,11 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
+
+    private static final int MAX_NATIVE_TEXT_RESPONSE_CHARS = 16 * 1024 * 1024;
 
     private WebView mWebView;
     private FrameLayout mVlcContainer;
@@ -150,7 +154,7 @@ public class MainActivity extends Activity {
         if (mDefaultHttpUserAgent != null) {
             return mDefaultHttpUserAgent;
         }
-        String ver = "1.5.3";
+        String ver = "1.5.5";
         try {
             String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (pkgVer != null && !pkgVer.trim().isEmpty()) {
@@ -167,7 +171,20 @@ public class MainActivity extends Activity {
     private static final long OPENING_TIMEOUT_VOD_MS = 25000L;
     private static final long STALL_COOLDOWN_MS = 2500L;
     private static final Set<String> ALLOWED_INTENT_SCHEMES = new HashSet<>(Arrays.asList("http", "https", "vlc", "stremio"));
+    private static final Set<String> ALLOWED_SUBFRAME_SCHEMES = new HashSet<>(Arrays.asList("http", "https", "about"));
     private static final Set<String> ALLOWED_VLC_STREAM_SCHEMES = new HashSet<>(Arrays.asList("http", "https", "vlc", "stremio", "rtsp", "rtmp", "udp", "rtp", "mms"));
+    private static final Set<String> ALLOWED_UPDATE_HOSTS = new HashSet<>(Arrays.asList(
+            "github.com",
+            "api.github.com",
+            "raw.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "codeload.github.com"
+    ));
+
+    private final String mBridgeAuthToken = generateBridgeToken();
+    private final WebAppInterface mWebBridge = new WebAppInterface();
+    private volatile long mLastBridgeRejectLogMs = 0L;
 
     private FrameLayout mCustomViewContainer;
     private View mCustomView;
@@ -181,8 +198,8 @@ public class MainActivity extends Activity {
     // =========================================================================
     // IN-APP OTA WEB ASSET UPDATER & APK INSTALLER STATE
     // =========================================================================
-    private static final String BUNDLED_WEB_VERSION = "1.5.3";
-    private static final int BUNDLED_WEB_BUILD = 5;
+    private static final String BUNDLED_WEB_VERSION = "1.5.5";
+    private static final int BUNDLED_WEB_BUILD = 12;
     private static final String OTA_PREFS_NAME = "streamsutra_ota";
     private static final String OTA_DEFAULT_MANIFEST_URL = "https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json";
     private static final String OTA_FALLBACK_MANIFEST_URL = "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/ota_manifest.json";
@@ -343,12 +360,10 @@ public class MainActivity extends Activity {
     // =========================================================================
     public class WebAppInterface {
 
-        @JavascriptInterface
         public void enterFullScreen() {
             MainActivity.this.enterFullScreen();
         }
 
-        @JavascriptInterface
         public String getAppMetaJson() {
             JSONObject obj = new JSONObject();
             try {
@@ -359,7 +374,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 try {
                     obj.put("versionName", BUNDLED_WEB_VERSION);
-                    obj.put("versionCode", 6);
+                    obj.put("versionCode", 11);
                 } catch (Exception ignored) {}
             }
             try {
@@ -372,7 +387,6 @@ public class MainActivity extends Activity {
             return obj.toString();
         }
 
-        @JavascriptInterface
         public void markWebBundleHealthy() {
             try {
                 SharedPreferences prefs = getSharedPreferences(OTA_PREFS_NAME, MODE_PRIVATE);
@@ -382,7 +396,6 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }
 
-        @JavascriptInterface
         public void checkAndInstallOtaUpdate(String manifestUrl) {
             final String targetUrl = (manifestUrl != null && !manifestUrl.trim().isEmpty())
                 ? manifestUrl.trim()
@@ -390,7 +403,6 @@ public class MainActivity extends Activity {
             MainActivity.this.startOtaUpdate(targetUrl);
         }
 
-        @JavascriptInterface
         public void applyOtaAndReload() {
             runOnUiThread(() -> {
         if (mWebView != null) {
@@ -401,7 +413,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void rollbackOtaUpdate() {
             MainActivity.this.clearOtaBundle("User/UI triggered rollback");
             runOnUiThread(() -> {
@@ -412,17 +423,14 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void downloadAndInstallApk(String apkUrl) {
             MainActivity.this.startApkDownloadAndInstall(apkUrl);
         }
 
-        @JavascriptInterface
         public void exitFullScreen() {
             MainActivity.this.exitFullScreen();
         }
 
-        @JavascriptInterface
         public void toggleFullScreen() {
             runOnUiThread(() -> {
                 AppLogger.log("Bridge", "toggleFullScreen called");
@@ -443,7 +451,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void enterPiPMode() {
             runOnUiThread(() -> {
                 AppLogger.log("Bridge", "enterPiPMode called");
@@ -451,14 +458,12 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public boolean isLandscape() {
             int orientation = getRequestedOrientation();
             return (orientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 || orientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         }
 
-        @JavascriptInterface
         public void showToast(String message) {
             runOnUiThread(() -> {
                 AppLogger.log("Bridge", "Toast: " + message);
@@ -466,7 +471,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void openEmail(String subject, String body) {
             runOnUiThread(() -> {
                 try {
@@ -483,7 +487,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void openUrl(String url) {
             if (!isAllowedUrlWithSchemes(url, ALLOWED_INTENT_SCHEMES)) {
                 AppLogger.log("Security", "Blocked openUrl with disallowed scheme: " + url);
@@ -506,7 +509,6 @@ public class MainActivity extends Activity {
         /**
          * Open magnet link via explicit Flud app (sequential downloader/streamer)
          */
-        @JavascriptInterface
         public void openInFlud(String magnetUrl) {
             if (!isAllowedMagnetUrl(magnetUrl)) {
                 AppLogger.log("Security", "Blocked openInFlud with invalid magnet URI: " + magnetUrl);
@@ -530,7 +532,6 @@ public class MainActivity extends Activity {
         /**
          * Open media stream or magnet link via VLC Media Player
          */
-        @JavascriptInterface
         public void openInVlc(String streamUrlOrMagnet, String title) {
             if (streamUrlOrMagnet == null || streamUrlOrMagnet.trim().isEmpty()) {
                 runOnUiThread(() -> Toast.makeText(MainActivity.this, "No stream URL provided", Toast.LENGTH_SHORT).show());
@@ -581,7 +582,6 @@ public class MainActivity extends Activity {
         /**
          * Generic magnet handler opening system app chooser
          */
-        @JavascriptInterface
         public void openMagnet(String magnetUrl) {
             if (!isAllowedMagnetUrl(magnetUrl)) {
                 AppLogger.log("Security", "Blocked openMagnet with invalid magnet URI");
@@ -604,7 +604,6 @@ public class MainActivity extends Activity {
         /**
          * Open any stream in external player (MX Player, Just Player, VLC, etc.)
          */
-        @JavascriptInterface
         public void openExternalPlayer(String url, String mimeType, String title) {
             if (!isAllowedUrlWithSchemes(url, ALLOWED_INTENT_SCHEMES)) {
                 AppLogger.log("Security", "Blocked openExternalPlayer with disallowed scheme: " + url);
@@ -627,7 +626,6 @@ public class MainActivity extends Activity {
         /**
          * Check if package is installed (e.g. org.videolan.vlc or com.delphicoder.flud)
          */
-        @JavascriptInterface
         public boolean isPackageInstalled(String packageName) {
             try {
                 getPackageManager().getPackageInfo(packageName, 0);
@@ -642,7 +640,6 @@ public class MainActivity extends Activity {
         /**
          * Copy text to system clipboard
          */
-        @JavascriptInterface
         public void copyToClipboard(String text, String label) {
             runOnUiThread(() -> {
                 try {
@@ -657,17 +654,14 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void log(String level, String tag, String msg) {
             AppLogger.log(tag != null ? tag : "Web", msg != null ? msg : "");
         }
 
-        @JavascriptInterface
         public String getLogs() {
             return AppLogger.getRecentLogs(400);
         }
 
-        @JavascriptInterface
         public void clearLogs() {
             AppLogger.clearLogs();
         }
@@ -676,22 +670,18 @@ public class MainActivity extends Activity {
          * Direct native network fetcher bypassing WebView CORS and Mixed Content restrictions.
          * Enables updating channels from any local network IP (e.g. 10.x.x.x, 192.168.x.x, localhost).
          */
-        @JavascriptInterface
         public String fetchUrl(String urlStr) {
             return fetchUrlWithHeaders(urlStr, null, null);
         }
 
-        @JavascriptInterface
         public int getLastFetchHttpStatus() {
             return mLastFetchHttpStatus;
         }
 
-        @JavascriptInterface
         public String fetchUrlWithHeaders(String urlStr, String userAgent, String referer) {
             return fetchUrlWithRequestHeaders(urlStr, userAgent, referer, null);
         }
 
-        @JavascriptInterface
         public String fetchUrlWithRequestHeaders(String urlStr, String userAgent, String referer, String extraHeadersJson) {
             mLastFetchHttpStatus = 0;
             if (!isAllowedHttpUrl(urlStr)) {
@@ -703,21 +693,23 @@ public class MainActivity extends Activity {
             try {
                 AppLogger.log("Bridge", "Native fetchUrl starting for: " + urlStr);
                 URL url = new URL(urlStr.trim());
+                final String customHeadersOrigin = url.getProtocol() + "://" + url.getAuthority();
                 org.json.JSONObject extraHdrs = null;
                 if (extraHeadersJson != null && !extraHeadersJson.trim().isEmpty()) {
                     try { extraHdrs = new org.json.JSONObject(extraHeadersJson); } catch (Exception ignored) {}
                 }
                 int code = -1;
                 for (int redirects = 0; redirects < 6; redirects++) {
+                    boolean sameOrigin = (url.getProtocol() + "://" + url.getAuthority()).equalsIgnoreCase(customHeadersOrigin);
                     conn = (HttpURLConnection) url.openConnection();
                     conn.setConnectTimeout(12000);
                     conn.setReadTimeout(18000);
                     conn.setInstanceFollowRedirects(false);
                     conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty()) ? userAgent : getDefaultHttpUserAgent());
-                    if (referer != null && !referer.isEmpty()) {
+                    if (sameOrigin && referer != null && !referer.isEmpty()) {
                         conn.setRequestProperty("Referer", referer);
                     }
-                    if (extraHdrs != null) {
+                    if (sameOrigin && extraHdrs != null) {
                         java.util.Iterator<String> keys = extraHdrs.keys();
                         while (keys.hasNext()) {
                             String k = keys.next();
@@ -764,13 +756,19 @@ public class MainActivity extends Activity {
                     if (readBytes == 2 && (magic[0] & 0xFF) == 0x1F && (magic[1] & 0xFF) == 0x8B) {
                         inStream = new java.util.zip.GZIPInputStream(pbStream);
                     }
-                    BufferedReader reader = new BufferedReader(new java.io.InputStreamReader(inStream, "UTF-8"));
                     StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        sb.append(line).append("\n");
+                    try (BufferedReader reader = new BufferedReader(new java.io.InputStreamReader(inStream, StandardCharsets.UTF_8))) {
+                        char[] buffer = new char[8192];
+                        int count;
+                        while ((count = reader.read(buffer)) != -1) {
+                            if (sb.length() + count > MAX_NATIVE_TEXT_RESPONSE_CHARS) {
+                                mLastFetchHttpStatus = -2;
+                                AppLogger.log("Security", "Native fetch response exceeded text limit: " + urlStr);
+                                return "";
+                            }
+                            sb.append(buffer, 0, count);
+                        }
                     }
-                    reader.close();
                     conn.disconnect();
                     conn = null;
                     AppLogger.log("Bridge", "Native fetchUrl success (" + sb.length() + " chars) from: " + urlStr);
@@ -794,18 +792,15 @@ public class MainActivity extends Activity {
             }
         }
 
-        @JavascriptInterface
         public String parseXmltvToJson(String urlStr, String filterJson) {
             return EpgParser.parseXmltvFeedStreaming(urlStr, filterJson, getDefaultHttpUserAgent());
         }
 
-        @JavascriptInterface
         public void vlcPlay(String streamUrl, String title, long startAtSec, String aspectMode) {
             String inferredProfile = (startAtSec > 0) ? "vod" : "fast-zap";
             vlcPlayWithProfile(streamUrl, title, startAtSec, aspectMode, inferredProfile);
         }
 
-        @JavascriptInterface
         public void vlcPlayWithProfile(String streamUrl, String title, long startAtSec, String aspectMode, String bufferProfile) {
             if (!isAllowedUrlWithSchemes(streamUrl, ALLOWED_VLC_STREAM_SCHEMES)) {
                 AppLogger.log("Security", "Blocked vlcPlay with disallowed URL scheme: " + streamUrl);
@@ -815,18 +810,15 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> startVlcPlayback(streamUrl.trim(), title, startAtSec, aspectMode, profile));
         }
 
-        @JavascriptInterface
         public void vlcStop() {
             runOnUiThread(() -> stopVlcPlayback(true));
         }
 
-        @JavascriptInterface
         public void setPlaybackKeepScreenOn(boolean active) {
             mJsPlaybackActive = active;
             setPlayerKeepScreenOn(active);
         }
 
-        @JavascriptInterface
         public void vlcSetVolume(int volume) {
             final int clamped = Math.max(0, Math.min(200, volume));
             runOnUiThread(() -> {
@@ -839,7 +831,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void vlcSetMute(boolean muted) {
             runOnUiThread(() -> {
                 mVlcMuted = muted;
@@ -851,7 +842,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void vlcPause(boolean pause) {
             final long seq = mVlcPlaySeq;
             mVlcEngineExecutor.execute(() -> {
@@ -870,7 +860,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void vlcSeekMs(long timeMs) {
             final long seq = mVlcPlaySeq;
             final long target = Math.max(0, timeMs);
@@ -887,7 +876,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void vlcSetRate(float rate) {
             final long seq = mVlcPlaySeq;
             final float clampedRate = Math.max(0.25f, Math.min(4.0f, rate));
@@ -900,7 +888,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public boolean vlcSetAudioTrack(int trackId) {
             runOnUiThread(() -> {
                 if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
@@ -916,7 +903,6 @@ public class MainActivity extends Activity {
             return true;
         }
 
-        @JavascriptInterface
         public boolean vlcSetSubtitleTrack(int trackId) {
             runOnUiThread(() -> {
                 if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
@@ -936,7 +922,6 @@ public class MainActivity extends Activity {
             return true;
         }
 
-        @JavascriptInterface
         public void vlcAddSubtitle(String subUrl, boolean select) {
             if (subUrl == null || subUrl.trim().isEmpty()) return;
             final String rawSubUrl = subUrl.trim();
@@ -994,7 +979,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void vlcLoadSubtitleContent(String content, String filename, boolean select) {
             if (content == null || content.trim().isEmpty()) {
                 notifySubtitleLoadResult(false, "Subtitle file is empty");
@@ -1019,7 +1003,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void vlcSetAspect(String aspect) {
             runOnUiThread(() -> {
                 mVlcAspectMode = (aspect != null && !aspect.isEmpty()) ? aspect : "contain";
@@ -1027,15 +1010,167 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
         public void vlcSetBounds(float normX, float normY, float normW, float normH, boolean visible) {
             runOnUiThread(() -> updateVlcContainerBounds(normX, normY, normW, normH, visible));
         }
 
-        @JavascriptInterface
         public String vlcGetTracksJson() {
             return mLastVlcTracksJson;
         }
+    }
+
+    private static String generateBridgeToken() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
+    private boolean isValidBridgeToken(String token) {
+        if (token == null || token.length() != mBridgeAuthToken.length()) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                mBridgeAuthToken.getBytes(StandardCharsets.UTF_8),
+                token.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    private void logUnauthorizedBridgeCall(String methodName) {
+        long now = System.currentTimeMillis();
+        if (now - mLastBridgeRejectLogMs >= 5000L) {
+            mLastBridgeRejectLogMs = now;
+            AppLogger.log("Security", "Rejected unauthorized native bridge call: " + methodName);
+        }
+    }
+
+    private String buildAndroidBridgeBootstrapJs() {
+        String qToken = JSONObject.quote(mBridgeAuthToken);
+        return "(function(){"
+                + "var n=window.__ssNative;"
+                + "if(!n)return;"
+                + "try{delete window.__ssNative;}catch(e){}"
+                + "try{Object.defineProperty(window,'__ssNative',{value:undefined,configurable:false,writable:false,enumerable:false});}catch(e){}"
+                + "var t=" + qToken + ";"
+                + "var b=Object.freeze({"
+                + "enterFullScreen:function(){return n.enterFullScreen(t);},"
+                + "getAppMetaJson:function(){return n.getAppMetaJson(t);},"
+                + "markWebBundleHealthy:function(){return n.markWebBundleHealthy(t);},"
+                + "checkAndInstallOtaUpdate:function(a){return n.checkAndInstallOtaUpdate(t,a);},"
+                + "applyOtaAndReload:function(){return n.applyOtaAndReload(t);},"
+                + "rollbackOtaUpdate:function(){return n.rollbackOtaUpdate(t);},"
+                + "downloadAndInstallApk:function(a){return n.downloadAndInstallApk(t,a);},"
+                + "exitFullScreen:function(){return n.exitFullScreen(t);},"
+                + "toggleFullScreen:function(){return n.toggleFullScreen(t);},"
+                + "enterPiPMode:function(){return n.enterPiPMode(t);},"
+                + "isLandscape:function(){return n.isLandscape(t);},"
+                + "showToast:function(a){return n.showToast(t,a);},"
+                + "openEmail:function(a,c){return n.openEmail(t,a,c);},"
+                + "openUrl:function(a){return n.openUrl(t,a);},"
+                + "openInFlud:function(a){return n.openInFlud(t,a);},"
+                + "openInVlc:function(a,c){return n.openInVlc(t,a,c);},"
+                + "openMagnet:function(a){return n.openMagnet(t,a);},"
+                + "openExternalPlayer:function(a,c,d){return n.openExternalPlayer(t,a,c,d);},"
+                + "isPackageInstalled:function(a){return n.isPackageInstalled(t,a);},"
+                + "copyToClipboard:function(a,c){return n.copyToClipboard(t,a,c);},"
+                + "log:function(a,c,d){return n.log(t,a,c,d);},"
+                + "getLogs:function(){return n.getLogs(t);},"
+                + "clearLogs:function(){return n.clearLogs(t);},"
+                + "fetchUrl:function(a){return n.fetchUrl(t,a);},"
+                + "getLastFetchHttpStatus:function(){return n.getLastFetchHttpStatus(t);},"
+                + "fetchUrlWithHeaders:function(a,c,d){return n.fetchUrlWithHeaders(t,a,c,d);},"
+                + "fetchUrlWithRequestHeaders:function(a,c,d,e){return n.fetchUrlWithRequestHeaders(t,a,c,d,e);},"
+                + "parseXmltvToJson:function(a,c){return n.parseXmltvToJson(t,a,c);},"
+                + "vlcPlay:function(a,c,d,e){return n.vlcPlay(t,a,c,d,e);},"
+                + "vlcPlayWithProfile:function(a,c,d,e,f){return n.vlcPlayWithProfile(t,a,c,d,e,f);},"
+                + "vlcStop:function(){return n.vlcStop(t);},"
+                + "setPlaybackKeepScreenOn:function(a){return n.setPlaybackKeepScreenOn(t,a);},"
+                + "vlcSetVolume:function(a){return n.vlcSetVolume(t,a);},"
+                + "vlcSetMute:function(a){return n.vlcSetMute(t,a);},"
+                + "vlcPause:function(a){return n.vlcPause(t,a);},"
+                + "vlcSeekMs:function(a){return n.vlcSeekMs(t,a);},"
+                + "vlcSetRate:function(a){return n.vlcSetRate(t,a);},"
+                + "vlcSetAudioTrack:function(a){return n.vlcSetAudioTrack(t,a);},"
+                + "vlcSetSubtitleTrack:function(a){return n.vlcSetSubtitleTrack(t,a);},"
+                + "vlcAddSubtitle:function(a,c){return n.vlcAddSubtitle(t,a,c);},"
+                + "vlcLoadSubtitleContent:function(a,c,d){return n.vlcLoadSubtitleContent(t,a,c,d);},"
+                + "vlcSetAspect:function(a){return n.vlcSetAspect(t,a);},"
+                + "vlcSetBounds:function(a,c,d,e,f){return n.vlcSetBounds(t,a,c,d,e,f);},"
+                + "vlcGetTracksJson:function(){return n.vlcGetTracksJson(t);}"
+                + "});"
+                + "Object.defineProperty(window,'AndroidBridge',{value:b,configurable:false,writable:false,enumerable:true});"
+                + "})();";
+    }
+
+    private byte[] injectBridgeBootstrap(byte[] rawHtml) {
+        String html = new String(rawHtml, StandardCharsets.UTF_8);
+        String snippet = "<script>" + buildAndroidBridgeBootstrapJs() + "</script>";
+        String lower = html.substring(0, Math.min(html.length(), 2048)).toLowerCase(Locale.US);
+        int headIdx = lower.indexOf("<head>");
+        String outHtml;
+        if (headIdx >= 0) {
+            int insertAt = headIdx + "<head>".length();
+            outHtml = html.substring(0, insertAt) + "\n    " + snippet + html.substring(insertAt);
+        } else {
+            outHtml = snippet + "\n" + html;
+        }
+        return outHtml.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Token-authenticated WebView bridge facade. Chromium injects addJavascriptInterface objects into every
+     * subframe too; gating every native entrypoint behind a per-launch 256-bit closure token bound only
+     * inside the main-frame top document prevents cross-origin iframe embeds from calling native APIs.
+     */
+    private final class SecureNativeBridge {
+        @JavascriptInterface public void enterFullScreen(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("enterFullScreen"); return; } mWebBridge.enterFullScreen(); }
+        @JavascriptInterface public String getAppMetaJson(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("getAppMetaJson"); return "{}"; } return mWebBridge.getAppMetaJson(); }
+        @JavascriptInterface public void markWebBundleHealthy(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("markWebBundleHealthy"); return; } mWebBridge.markWebBundleHealthy(); }
+        @JavascriptInterface public void checkAndInstallOtaUpdate(String token, String manifestUrl) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("checkAndInstallOtaUpdate"); return; } mWebBridge.checkAndInstallOtaUpdate(manifestUrl); }
+        @JavascriptInterface public void applyOtaAndReload(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("applyOtaAndReload"); return; } mWebBridge.applyOtaAndReload(); }
+        @JavascriptInterface public void rollbackOtaUpdate(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("rollbackOtaUpdate"); return; } mWebBridge.rollbackOtaUpdate(); }
+        @JavascriptInterface public void downloadAndInstallApk(String token, String apkUrl) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("downloadAndInstallApk"); return; } mWebBridge.downloadAndInstallApk(apkUrl); }
+        @JavascriptInterface public void exitFullScreen(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("exitFullScreen"); return; } mWebBridge.exitFullScreen(); }
+        @JavascriptInterface public void toggleFullScreen(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("toggleFullScreen"); return; } mWebBridge.toggleFullScreen(); }
+        @JavascriptInterface public void enterPiPMode(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("enterPiPMode"); return; } mWebBridge.enterPiPMode(); }
+        @JavascriptInterface public boolean isLandscape(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("isLandscape"); return false; } return mWebBridge.isLandscape(); }
+        @JavascriptInterface public void showToast(String token, String message) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("showToast"); return; } mWebBridge.showToast(message); }
+        @JavascriptInterface public void openEmail(String token, String subject, String body) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("openEmail"); return; } mWebBridge.openEmail(subject, body); }
+        @JavascriptInterface public void openUrl(String token, String url) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("openUrl"); return; } mWebBridge.openUrl(url); }
+        @JavascriptInterface public void openInFlud(String token, String magnetUrl) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("openInFlud"); return; } mWebBridge.openInFlud(magnetUrl); }
+        @JavascriptInterface public void openInVlc(String token, String streamUrlOrMagnet, String title) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("openInVlc"); return; } mWebBridge.openInVlc(streamUrlOrMagnet, title); }
+        @JavascriptInterface public void openMagnet(String token, String magnetUrl) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("openMagnet"); return; } mWebBridge.openMagnet(magnetUrl); }
+        @JavascriptInterface public void openExternalPlayer(String token, String url, String mimeType, String title) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("openExternalPlayer"); return; } mWebBridge.openExternalPlayer(url, mimeType, title); }
+        @JavascriptInterface public boolean isPackageInstalled(String token, String packageName) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("isPackageInstalled"); return false; } return mWebBridge.isPackageInstalled(packageName); }
+        @JavascriptInterface public void copyToClipboard(String token, String text, String label) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("copyToClipboard"); return; } mWebBridge.copyToClipboard(text, label); }
+        @JavascriptInterface public void log(String token, String level, String tag, String msg) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("log"); return; } mWebBridge.log(level, tag, msg); }
+        @JavascriptInterface public String getLogs(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("getLogs"); return ""; } return mWebBridge.getLogs(); }
+        @JavascriptInterface public void clearLogs(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("clearLogs"); return; } mWebBridge.clearLogs(); }
+        @JavascriptInterface public String fetchUrl(String token, String urlStr) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("fetchUrl"); return ""; } return mWebBridge.fetchUrl(urlStr); }
+        @JavascriptInterface public int getLastFetchHttpStatus(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("getLastFetchHttpStatus"); return 0; } return mWebBridge.getLastFetchHttpStatus(); }
+        @JavascriptInterface public String fetchUrlWithHeaders(String token, String urlStr, String userAgent, String referer) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("fetchUrlWithHeaders"); return ""; } return mWebBridge.fetchUrlWithHeaders(urlStr, userAgent, referer); }
+        @JavascriptInterface public String fetchUrlWithRequestHeaders(String token, String urlStr, String userAgent, String referer, String extraHeadersJson) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("fetchUrlWithRequestHeaders"); return ""; } return mWebBridge.fetchUrlWithRequestHeaders(urlStr, userAgent, referer, extraHeadersJson); }
+        @JavascriptInterface public String parseXmltvToJson(String token, String urlStr, String filterJson) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("parseXmltvToJson"); return ""; } return mWebBridge.parseXmltvToJson(urlStr, filterJson); }
+        @JavascriptInterface public void vlcPlay(String token, String streamUrl, String title, long startAtSec, String aspectMode) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcPlay"); return; } mWebBridge.vlcPlay(streamUrl, title, startAtSec, aspectMode); }
+        @JavascriptInterface public void vlcPlayWithProfile(String token, String streamUrl, String title, long startAtSec, String aspectMode, String bufferProfile) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcPlayWithProfile"); return; } mWebBridge.vlcPlayWithProfile(streamUrl, title, startAtSec, aspectMode, bufferProfile); }
+        @JavascriptInterface public void vlcStop(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcStop"); return; } mWebBridge.vlcStop(); }
+        @JavascriptInterface public void setPlaybackKeepScreenOn(String token, boolean active) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("setPlaybackKeepScreenOn"); return; } mWebBridge.setPlaybackKeepScreenOn(active); }
+        @JavascriptInterface public void vlcSetVolume(String token, int volume) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetVolume"); return; } mWebBridge.vlcSetVolume(volume); }
+        @JavascriptInterface public void vlcSetMute(String token, boolean muted) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetMute"); return; } mWebBridge.vlcSetMute(muted); }
+        @JavascriptInterface public void vlcPause(String token, boolean pause) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcPause"); return; } mWebBridge.vlcPause(pause); }
+        @JavascriptInterface public void vlcSeekMs(String token, long timeMs) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSeekMs"); return; } mWebBridge.vlcSeekMs(timeMs); }
+        @JavascriptInterface public void vlcSetRate(String token, float rate) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetRate"); return; } mWebBridge.vlcSetRate(rate); }
+        @JavascriptInterface public boolean vlcSetAudioTrack(String token, int trackId) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetAudioTrack"); return false; } return mWebBridge.vlcSetAudioTrack(trackId); }
+        @JavascriptInterface public boolean vlcSetSubtitleTrack(String token, int trackId) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetSubtitleTrack"); return false; } return mWebBridge.vlcSetSubtitleTrack(trackId); }
+        @JavascriptInterface public void vlcAddSubtitle(String token, String subUrl, boolean select) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcAddSubtitle"); return; } mWebBridge.vlcAddSubtitle(subUrl, select); }
+        @JavascriptInterface public void vlcLoadSubtitleContent(String token, String content, String filename, boolean select) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcLoadSubtitleContent"); return; } mWebBridge.vlcLoadSubtitleContent(content, filename, select); }
+        @JavascriptInterface public void vlcSetAspect(String token, String aspect) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetAspect"); return; } mWebBridge.vlcSetAspect(aspect); }
+        @JavascriptInterface public void vlcSetBounds(String token, float normX, float normY, float normW, float normH, boolean visible) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetBounds"); return; } mWebBridge.vlcSetBounds(normX, normY, normW, normH, visible); }
+        @JavascriptInterface public String vlcGetTracksJson(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcGetTracksJson"); return "{}"; } return mWebBridge.vlcGetTracksJson(); }
     }
 
     private static boolean isAllowedUrlWithSchemes(String rawUrl, Set<String> allowedSchemes) {
@@ -1361,15 +1496,15 @@ public class MainActivity extends Activity {
     }
 
     private void probeUrlForDiagnostics(final String urlStr) {
-        if (urlStr == null || (!urlStr.startsWith("http://") && !urlStr.startsWith("https://"))) return;
-        new Thread(() -> {
+        if (!isAllowedHttpUrl(urlStr) || mNetStatsExecutor.isShutdown()) return;
+        mNetStatsExecutor.execute(() -> {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("Range", "bytes=0-0");
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36");
+                conn.setRequestProperty("User-Agent", getDefaultHttpUserAgent());
                 conn.setConnectTimeout(6000);
                 conn.setReadTimeout(6000);
                 int code = conn.getResponseCode();
@@ -1380,7 +1515,7 @@ public class MainActivity extends Activity {
             } finally {
                 if (conn != null) conn.disconnect();
             }
-        }).start();
+        });
     }
 
     private final Runnable mNetStatsRunnable = new Runnable() {
@@ -1488,6 +1623,10 @@ public class MainActivity extends Activity {
                         conn = null;
                         if (loc == null || loc.isEmpty()) return;
                         cur = new URL(new URL(cur), loc).toString();
+                        if (!isAllowedHttpUrl(cur)) {
+                            AppLogger.log("Security", "Blocked VLC length probe redirect to disallowed URL: " + cur);
+                            return;
+                        }
                         continue;
                     }
                     long total = -1L;
@@ -2412,7 +2551,7 @@ public class MainActivity extends Activity {
                 return (Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : pi.versionCode;
             }
         } catch (Exception ignored) {}
-        return 9L;
+        return 11L;
     }
 
     private static String normalizeAssetPath(String rawPath) {
@@ -2420,7 +2559,17 @@ public class MainActivity extends Activity {
         String clean = rawPath.replace('\\', '/').trim();
         while (clean.startsWith("/")) clean = clean.substring(1);
         if (clean.isEmpty()) return "index.html";
-        if (clean.contains("..") || clean.startsWith(".")) return "";
+        if (clean.contains("?") || clean.contains("#")) return "";
+        String[] parts = clean.split("/", -1);
+        for (String seg : parts) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {
+                return "";
+            }
+            for (int i = 0; i < seg.length(); i++) {
+                char c = seg.charAt(i);
+                if (c < 0x20 || c == 0x7f) return "";
+            }
+        }
         return clean;
     }
 
@@ -2530,7 +2679,17 @@ public class MainActivity extends Activity {
                             break;
                         }
                         File f = new File(activeDir, p);
+                        long expectedBytes = entry != null ? entry.optLong("bytes", -1L) : -1L;
+                        String expectedSha = entry != null ? entry.optString("sha256", "").toLowerCase(Locale.US).trim() : "";
                         if (!f.isFile() || f.length() <= 0 || !f.getCanonicalPath().startsWith(canonicalRoot + File.separator)) {
+                            allPresent = false;
+                            break;
+                        }
+                        if (expectedBytes > 0 && f.length() != expectedBytes) {
+                            allPresent = false;
+                            break;
+                        }
+                        if (expectedSha.length() == 64 && !sha256FileHex(f).equals(expectedSha)) {
                             allPresent = false;
                             break;
                         }
@@ -2567,15 +2726,11 @@ public class MainActivity extends Activity {
 
     private void emitApkProgressToJs(int pct, String status, String msg) {
         if (mWebView == null) return;
-        final String safeStatus = (status != null ? status : "error").replace("'", "");
-        final String safeMsg = (msg != null ? msg : "")
-            .replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace("\n", " ")
-            .replace("\r", " ");
+        final String safeStatus = JSONObject.quote(status != null ? status : "error");
+        final String safeMsg = JSONObject.quote(msg != null ? msg : "");
         runOnUiThread(() -> {
         if (mWebView != null) {
-                mWebView.evaluateJavascript("if (window.onApkUpdateProgress) window.onApkUpdateProgress(" + pct + ", '" + safeStatus + "', '" + safeMsg + "');", null);
+                mWebView.evaluateJavascript("if (window.onApkUpdateProgress) window.onApkUpdateProgress(" + pct + ", " + safeStatus + ", " + safeMsg + ");", null);
             }
         });
     }
@@ -2586,7 +2741,19 @@ public class MainActivity extends Activity {
         if (!trimmed.toLowerCase(Locale.US).startsWith("https://")) return false;
         try {
             Uri parsed = Uri.parse(trimmed);
-            return parsed != null && parsed.getHost() != null && !parsed.getHost().trim().isEmpty();
+            if (parsed == null || parsed.getUserInfo() != null) return false;
+            int port = parsed.getPort();
+            if (port != -1 && port != 443) return false;
+            String host = parsed.getHost() != null ? parsed.getHost().toLowerCase(Locale.US).trim() : "";
+            if (host.isEmpty()) return false;
+            String path = parsed.getPath() != null ? parsed.getPath() : "";
+            if ("github.com".equals(host) || "raw.githubusercontent.com".equals(host)) {
+                return path.startsWith("/githubuser45566/streamsutra/");
+            }
+            if ("api.github.com".equals(host)) {
+                return path.startsWith("/repos/githubuser45566/streamsutra/");
+            }
+            return ALLOWED_UPDATE_HOSTS.contains(host) || host.endsWith(".githubusercontent.com");
         } catch (Exception e) {
             return false;
         }
@@ -2615,8 +2782,8 @@ public class MainActivity extends Activity {
                     conn = null;
                     if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect");
                     cur = new URL(new URL(cur), loc).toString();
-                    if (!cur.toLowerCase(Locale.US).startsWith("https://")) {
-                        throw new IOException("Blocked non-HTTPS redirect");
+                    if (!isAllowedHttpsUpdateUrl(cur)) {
+                        throw new IOException("Blocked untrusted update manifest redirect: " + cur);
                     }
                     continue;
                 }
@@ -2658,8 +2825,8 @@ public class MainActivity extends Activity {
                     conn = null;
                     if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect");
                     cur = new URL(new URL(cur), loc).toString();
-                    if (!cur.toLowerCase(Locale.US).startsWith("https://")) {
-                        throw new IOException("Blocked non-HTTPS redirect");
+                    if (!isAllowedHttpsUpdateUrl(cur)) {
+                        throw new IOException("Blocked untrusted update manifest redirect: " + cur);
                     }
                     continue;
                 }
@@ -2756,7 +2923,14 @@ public class MainActivity extends Activity {
                     emitOtaProgressToJs("downloading", prog.toString());
 
                     String fileUrl = baseRaw + relPath + "?v=" + remoteBuild;
+                    if (!isAllowedHttpsUpdateUrl(fileUrl)) {
+                        throw new IOException("Blocked untrusted OTA asset base URL: " + baseRaw);
+                    }
                     downloadHttpsToFile(fileUrl, dest, 12 * 1024 * 1024);
+                    long expectedBytes = entry != null ? entry.optLong("bytes", -1L) : -1L;
+                    if (expectedBytes > 0 && dest.length() != expectedBytes) {
+                        throw new IOException("Byte length mismatch for " + relPath);
+                    }
                     String actualSha = sha256FileHex(dest);
                     if (!actualSha.equals(expectedSha)) {
                         throw new IOException("Checksum mismatch for " + relPath);
@@ -2839,8 +3013,8 @@ public class MainActivity extends Activity {
                         conn = null;
                         if (loc == null || loc.isEmpty()) throw new IOException("Empty APK redirect");
                         cur = new URL(new URL(cur), loc).toString();
-                        if (!cur.toLowerCase(Locale.US).startsWith("https://")) {
-                            throw new IOException("Blocked non-HTTPS APK redirect");
+                        if (!isAllowedHttpsUpdateUrl(cur)) {
+                            throw new IOException("Blocked untrusted APK redirect: " + cur);
                         }
                         continue;
                     }
@@ -2939,9 +3113,54 @@ public class MainActivity extends Activity {
             AppLogger.log("DeepLink", "Received stremio:// intent: " + dataStr);
             mPendingStremioUrl = dataStr;
         if (mWebView != null) {
-                String escaped = dataStr.replace("\\", "\\\\").replace("'", "\\'");
-                mWebView.evaluateJavascript("if (window.handleStremioDeepLink) window.handleStremioDeepLink('" + escaped + "');", null);
+                mWebView.evaluateJavascript("if (window.handleStremioDeepLink) window.handleStremioDeepLink(" + JSONObject.quote(dataStr) + ");", null);
             }
+        }
+    }
+
+    private boolean handleTopLevelWebNavigation(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return true;
+        try {
+            Uri uri = Uri.parse(rawUrl.trim());
+            String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            boolean trustedAppOrigin = "https".equals(scheme)
+                && "streamsutra.app".equals(host)
+                && (uri.getPort() == -1 || uri.getPort() == 443);
+            if (trustedAppOrigin) return false;
+
+            if ("magnet".equals(scheme)) {
+                mWebBridge.openMagnet(rawUrl);
+                return true;
+            }
+            if (ALLOWED_INTENT_SCHEMES.contains(scheme)) {
+                mWebBridge.openUrl(rawUrl);
+                return true;
+            }
+        } catch (Exception e) {
+            AppLogger.log("Security", "Blocked malformed WebView navigation");
+        }
+        return true;
+    }
+
+    private boolean handleSubframeWebNavigation(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        String trimmed = rawUrl.trim();
+        try {
+            Uri uri = Uri.parse(trimmed);
+            String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
+            if (!ALLOWED_SUBFRAME_SCHEMES.contains(scheme)) {
+                AppLogger.log("Security", "Blocked unsafe subframe navigation scheme: " + scheme);
+                return true;
+            }
+            if ("about".equals(scheme) && !"about:blank".equalsIgnoreCase(trimmed)) {
+                AppLogger.log("Security", "Blocked unsafe about subframe navigation");
+                return true;
+            }
+            return false;
+        } catch (Exception e) {
+            AppLogger.log("Security", "Blocked malformed subframe navigation");
+            return true;
         }
     }
 
@@ -2951,15 +3170,18 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setAllowFileAccess(true);
+        s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
-        s.setAllowFileAccessFromFileURLs(true);
-        s.setAllowUniversalAccessFromFileURLs(true);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
-        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setSupportMultipleWindows(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            s.setSafeBrowsingEnabled(true);
+        }
         s.setUserAgentString("Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
 
         CookieManager cookieManager = CookieManager.getInstance();
@@ -2968,15 +3190,26 @@ public class MainActivity extends Activity {
             cookieManager.setAcceptThirdPartyCookies(mWebView, true);
         }
 
-        mWebView.addJavascriptInterface(new WebAppInterface(), "AndroidBridge");
+        mWebView.addJavascriptInterface(new SecureNativeBridge(), "__ssNative");
         mWebView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 if (request != null && request.getUrl() != null) {
                     Uri uri = request.getUrl();
-                    if ("streamsutra.app".equals(uri.getHost())) {
+                    if ("https".equalsIgnoreCase(uri.getScheme())
+                            && "streamsutra.app".equalsIgnoreCase(uri.getHost())
+                            && (uri.getPort() == -1 || uri.getPort() == 443)) {
                         String path = normalizeAssetPath(uri.getPath());
                         if (!path.isEmpty()) {
+                            boolean isMainHtml = "index.html".equals(path);
+                            boolean isTopFrame = request.isForMainFrame();
+                            if (isMainHtml && !isTopFrame) {
+                                Map<String, String> denyHeaders = new HashMap<>();
+                                denyHeaders.put("X-Frame-Options", "DENY");
+                                denyHeaders.put("Cross-Origin-Resource-Policy", "same-origin");
+                                return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", denyHeaders, new ByteArrayInputStream(new byte[0]));
+                            }
+
                             String mime = "text/html";
                             if (path.endsWith(".js")) mime = "application/javascript";
                             else if (path.endsWith(".css")) mime = "text/css";
@@ -2985,27 +3218,50 @@ public class MainActivity extends Activity {
                             else if (path.endsWith(".svg")) mime = "image/svg+xml";
                             else if (path.endsWith(".m3u")) mime = "audio/x-mpegurl";
                             else if (path.endsWith(".wasm")) mime = "application/wasm";
+                            else if (path.endsWith(".woff2")) mime = "font/woff2";
+                            else if (path.endsWith(".woff")) mime = "font/woff";
+                            else if (path.endsWith(".ttf")) mime = "font/ttf";
+                            else if (path.endsWith(".vtt")) mime = "text/vtt";
 
                             Map<String, String> headers = new HashMap<>();
-                            headers.put("Access-Control-Allow-Origin", "*");
+                            headers.put("Access-Control-Allow-Origin", "https://streamsutra.app");
+                            headers.put("Vary", "Origin");
                             headers.put("Access-Control-Allow-Methods", "GET, OPTIONS");
+                            headers.put("X-Frame-Options", "DENY");
+                            headers.put("Cross-Origin-Resource-Policy", "same-origin");
+                            headers.put("X-Content-Type-Options", "nosniff");
                             headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
 
+                            InputStream assetStream = null;
                             if (mOtaActive && mOtaServedPaths.contains(path)) {
                                 try {
                                     File otaFile = new File(new File(getFilesDir(), "ota_active"), path);
                                     if (otaFile.isFile() && otaFile.getCanonicalPath().startsWith(mOtaActiveDirCanonical + File.separator)) {
-                                        return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, new FileInputStream(otaFile));
+                                        assetStream = new FileInputStream(otaFile);
                                     }
                                 } catch (Exception otaErr) {
                                     AppLogger.log("OTA", "OTA read fallback for " + path + ": " + otaErr.getMessage());
                                 }
                             }
-                            try {
-                                InputStream is = getAssets().open(path);
-                                return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, is);
-                            } catch (Exception e) {
-                                AppLogger.log("AssetServer", "Failed to open asset: " + path + ": " + e.getMessage());
+                            if (assetStream == null) {
+                                try {
+                                    assetStream = getAssets().open(path);
+                                } catch (Exception e) {
+                                    AppLogger.log("AssetServer", "Failed to open asset: " + path + ": " + e.getMessage());
+                                }
+                            }
+                            if (assetStream != null) {
+                                if (isMainHtml && isTopFrame) {
+                                    try (InputStream rawIn = assetStream) {
+                                        byte[] htmlBytes = readBoundedBytes(rawIn, 8 * 1024 * 1024);
+                                        byte[] injected = injectBridgeBootstrap(htmlBytes);
+                                        return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, new ByteArrayInputStream(injected));
+                                    } catch (Exception e) {
+                                        AppLogger.log("AssetServer", "Failed to bootstrap bridge in index.html: " + e.getMessage());
+                                        return null;
+                                    }
+                                }
+                                return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, assetStream);
                             }
                         }
                     } else if ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())) {
@@ -3022,31 +3278,24 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (mPendingStremioUrl != null) {
-                    String escaped = mPendingStremioUrl.replace("\\", "\\\\").replace("'", "\\'");
+                    String quotedUrl = JSONObject.quote(mPendingStremioUrl);
                     mPendingStremioUrl = null;
-                    view.evaluateJavascript("if (window.handleStremioDeepLink) window.handleStremioDeepLink('" + escaped + "');", null);
+                    view.evaluateJavascript("if (window.handleStremioDeepLink) window.handleStremioDeepLink(" + quotedUrl + ");", null);
                 }
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (url != null && url.startsWith("magnet:")) {
-                    new WebAppInterface().openMagnet(url);
-                    return true;
-                }
-                return super.shouldOverrideUrlLoading(view, url);
+                return handleTopLevelWebNavigation(url);
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (request != null && request.getUrl() != null) {
-                    String url = request.getUrl().toString();
-                    if (url.startsWith("magnet:")) {
-                        new WebAppInterface().openMagnet(url);
-                        return true;
-                    }
+                if (request == null || request.getUrl() == null) return false;
+                if (!request.isForMainFrame()) {
+                    return handleSubframeWebNavigation(request.getUrl().toString());
                 }
-                return super.shouldOverrideUrlLoading(view, request);
+                return handleTopLevelWebNavigation(request.getUrl().toString());
             }
         });
         attachWebChromeClient();
@@ -3056,9 +3305,9 @@ public class MainActivity extends Activity {
         mWebView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
-                AppLogger.log("WebChrome", "onPermissionRequest: " + (request != null && request.getResources() != null ? java.util.Arrays.toString(request.getResources()) : "null"));
                 if (request != null) {
-                    runOnUiThread(() -> request.grant(request.getResources()));
+                    AppLogger.log("Security", "Denied WebView permission request");
+                    runOnUiThread(request::deny);
                 }
             }
 
@@ -3423,8 +3672,13 @@ public class MainActivity extends Activity {
         mSubtitleLoadSeq++;
         mVlcActive = false;
         mVlcIsPlaying = false;
+        setPlayerKeepScreenOn(false);
+        stopOpeningWatchdog();
+        stopPtsWatchdog();
+        stopNetStatsTicker();
         mSubtitleExecutor.shutdownNow();
         mNetStatsExecutor.shutdownNow();
+        mUpdaterExecutor.shutdownNow();
         mVodRangeProxy.shutdown();
         mWatchdogHandler.removeCallbacksAndMessages(null);
         final MediaPlayer playerToRelease = mVlcPlayer;
@@ -3453,8 +3707,22 @@ public class MainActivity extends Activity {
             }
         });
         mVlcEngineExecutor.shutdown();
+        try {
+            mVlcEngineExecutor.awaitTermination(600, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
         if (mWebView != null) {
-            mWebView.destroy();
+            try {
+                mWebView.stopLoading();
+                mWebView.removeJavascriptInterface("__ssNative");
+                if (mWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) mWebView.getParent()).removeView(mWebView);
+                }
+                mWebView.removeAllViews();
+                mWebView.destroy();
+            } catch (Exception ignored) {}
+            mWebView = null;
         }
         super.onDestroy();
     }

@@ -112,8 +112,8 @@ test('D3. DesktopOtaManager resolves bundled assets, rejects invalid OTA manifes
         const mgr = new DesktopOtaManager({
             userDataDir: tmpUserData,
             bundledAssetsDir: path.join(ROOT, 'assets'),
-            versionName: '1.5.4',
-            versionCode: 10
+            versionName: '1.5.5',
+            versionCode: 11
         });
         const resolved = mgr.resolveAssetFile('/index.html');
         assert.strictEqual(resolved, path.join(ROOT, 'assets', 'index.html'));

@@ -159,8 +159,8 @@ const ASSETS_DIR = path.join(__dirname, 'assets');
 let APP_SESSION = null;
 
 function readVersionMeta() {
-    let versionName = '1.5.4';
-    let versionCode = 10;
+    let versionName = '1.5.5';
+    let versionCode = 11;
     try {
         const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
         if (pkg && pkg.version) versionName = pkg.version;
