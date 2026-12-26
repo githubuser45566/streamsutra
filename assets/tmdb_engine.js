@@ -334,6 +334,30 @@
         },
 
         /**
+         * Get Official TMDb Movie Collection (e.g. Dune Collection, John Wick Collection)
+         */
+        async getCollection(collectionId) {
+            if (!collectionId) return null;
+            const data = await apiFetch(`/collection/${collectionId}`);
+            if (!data || !Array.isArray(data.parts)) return null;
+            const parts = data.parts
+                .map(p => ({
+                    ...this.normalizeItem(p, 'movie'),
+                    releaseDate: p.release_date || (p.release_date ? p.release_date : ''),
+                    upcoming: !p.release_date || p.release_date > new Date().toISOString().slice(0, 10)
+                }))
+                .sort((a, b) => String(a.releaseDate || '9999-99-99').localeCompare(String(b.releaseDate || '9999-99-99')));
+            return {
+                id: data.id,
+                name: data.name || 'Collection',
+                overview: data.overview || '',
+                poster: data.poster_path ? `${IMG_BASE_POSTER}${data.poster_path}` : '',
+                backdrop: data.backdrop_path ? `${IMG_BASE_BACKDROP}${data.backdrop_path}` : '',
+                parts
+            };
+        },
+
+        /**
          * Get Season Episodes for TV Series
          */
         async getSeasonEpisodes(tvId, seasonNumber = 1) {
@@ -397,6 +421,15 @@
 
             if (type === 'movie') {
                 base.duration = data.runtime ? `${Math.floor(data.runtime / 60)}h ${data.runtime % 60}m` : '2h 10m';
+                base.releaseDate = data.release_date || '';
+                if (data.belongs_to_collection && data.belongs_to_collection.id) {
+                    base.collection = {
+                        id: data.belongs_to_collection.id,
+                        name: data.belongs_to_collection.name || '',
+                        poster: data.belongs_to_collection.poster_path ? `${IMG_BASE_POSTER}${data.belongs_to_collection.poster_path}` : '',
+                        backdrop: data.belongs_to_collection.backdrop_path ? `${IMG_BASE_BACKDROP}${data.belongs_to_collection.backdrop_path}` : ''
+                    };
+                }
             } else {
                 base.totalSeasons = data.number_of_seasons || (data.seasons ? data.seasons.filter(s => s.season_number > 0).length : 1);
                 base.totalEpisodes = data.number_of_episodes || 0;

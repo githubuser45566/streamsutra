@@ -15,6 +15,7 @@ const OTA_FILES = [
     'styles/app.css',
     'stremio_addons.js',
     'discovery_engine.js',
+    'franchise_engine.js',
     'sources_engine.js',
     'tmdb_engine.js',
     'epg_data.js',

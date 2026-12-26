@@ -1,20 +1,20 @@
 {
   "webVersion": "1.5.3",
-  "webBuild": 5,
+  "webBuild": 6,
   "minNativeVersionCode": 9,
-  "updatedAt": "2026-12-22T13:53:50.144Z",
-  "notes": "v1.5.3 (webBuild 5): 4 MiB chunked VOD range proxy & fixed vod-shield opening timeout",
+  "updatedAt": "2026-12-26T14:28:05.559Z",
+  "notes": "v1.5.3 (webBuild 6): Franchise & Universe management (Dune-style timelines, search universes, library sagas, Next in Saga)",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "aa45fbb9b467d34562c4cbbd45463e70fbc8a665ef472bb12dcc504e69769281",
-      "bytes": 576479
+      "sha256": "8cd25bfa356f15f1c78d0aa3b3cf3e32e9a9b1cae333004c90b4d3cff1d0d032",
+      "bytes": 612125
     },
     {
       "path": "styles/app.css",
-      "sha256": "8e2a7b7e80fc4c8236db0c202b062be174a8274294701a31563d6f61da571f3f",
-      "bytes": 138954
+      "sha256": "e104409cbfb329bb83ba3e747363709f4a3b0e7f81ab4e8ceef8a57b305243d4",
+      "bytes": 144490
     },
     {
       "path": "stremio_addons.js",
@@ -27,14 +27,19 @@
       "bytes": 10213
     },
     {
+      "path": "franchise_engine.js",
+      "sha256": "fbf1dcbc4848f4d582989dca489e993a45d54e9764ac0c270fb352886fb4df8f",
+      "bytes": 28391
+    },
+    {
       "path": "sources_engine.js",
       "sha256": "370acca88db244710792ff61a6bd93de9ce554b418729ecb8af11f07728c7014",
       "bytes": 12009
     },
     {
       "path": "tmdb_engine.js",
-      "sha256": "010715a3cdfe4cccd8dbcc7fe43983c37ca29260c4bc19df57d7a97e6aee693e",
-      "bytes": 18386
+      "sha256": "af8fd80e174ac539d61678ce2a074f612d94ea15e0826d36c649ae598923bcc6",
+      "bytes": 20210
     },
     {
       "path": "epg_data.js",

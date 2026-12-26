@@ -14,6 +14,7 @@
     <script src="tmdb_engine.js"></script>
     <script src="stremio_addons.js"></script>
     <script src="discovery_engine.js"></script>
+    <script src="franchise_engine.js"></script>
     <!-- 4. Sources & Direct Embed Engine -->
     <script src="sources_engine.js"></script>
     <link rel="stylesheet" href="styles/app.css">
@@ -390,6 +391,7 @@
 
             <!-- Active Filter Results Grid (Shown when filter active) -->
             <div id="movieFilterView" style="display: none;">
+                <div id="movieSearchUniverseWrap" style="display: none;"></div>
                 <div class="filter-results-header">
                     <span id="movieFilterTitle" style="font-weight: 700; color: #fff;">Filtered Movies</span>
                     <span id="movieFilterCount" style="color: #00d2ff; font-size: 12px;">Loading...</span>
@@ -491,6 +493,7 @@
 
             <!-- Active Filter Results Grid -->
             <div id="seriesFilterView" style="display: none;">
+                <div id="seriesSearchUniverseWrap" style="display: none;"></div>
                 <div class="filter-results-header">
                     <span id="seriesFilterTitle" style="font-weight: 700; color: #fff;">Filtered TV Series</span>
                     <span id="seriesFilterCount" style="color: #00d2ff; font-size: 12px;">Loading...</span>
@@ -522,6 +525,18 @@
                     <span class="rail-badge" id="watchlistCount">0 titles</span>
                 </div>
                 <div class="discovery-results-grid" id="watchlistGrid"></div>
+            </div>
+
+            <!-- Franchises & Universes Section -->
+            <div class="library-section" id="franchiseLibrarySection">
+                <div class="rail-header">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <h3 class="rail-title">🪐 Franchises &amp; Universes</h3>
+                        <span class="rail-badge" id="franchiseLibraryCount">0 sagas</span>
+                    </div>
+                    <button class="franchise-chip-btn" id="btnNewUniverse">+ Universe</button>
+                </div>
+                <div class="library-franchises-grid" id="franchiseLibraryGrid"></div>
             </div>
 
             <!-- My Favorite Channels Grid -->
@@ -558,6 +573,7 @@
     <!-- 9. TITLE DETAIL MODAL / SHEET -->
     <div class="modal-overlay detail-modal-overlay" id="detailModal">
         <div class="detail-sheet" id="detailSheet">
+            <button class="detail-back-nav-btn" id="detailNavBackBtn" style="display: none;">← Back</button>
             <button class="detail-close-btn" id="closeDetailBtn">✕</button>
             <div class="detail-backdrop-wrap">
                 <img id="detailBackdrop" class="detail-backdrop" src="" alt="Backdrop">
@@ -618,6 +634,21 @@
                 <div class="detail-cast-section" id="detailCastSection">
                     <h4 class="detail-section-title">Starring</h4>
                     <p id="detailCast" class="detail-cast-text"></p>
+                </div>
+
+                <!-- Franchise & Connected Universe Timeline -->
+                <div class="detail-franchise-section" id="detailFranchiseSection" style="display: none;">
+                    <div class="franchise-header-row">
+                        <div class="franchise-title-group">
+                            <h4 class="detail-section-title" id="detailFranchiseTitle">Universe &amp; Franchise</h4>
+                            <span class="franchise-progress-pill" id="detailFranchiseProgress">0/0</span>
+                        </div>
+                        <div class="franchise-header-actions">
+                            <button class="franchise-chip-btn" id="detailPinFranchiseBtn">+ Save Saga</button>
+                            <button class="franchise-chip-btn" id="detailAddToUniverseBtn">+ Universe</button>
+                        </div>
+                    </div>
+                    <div class="franchise-timeline-track" id="detailFranchiseTrack"></div>
                 </div>
 
                 <!-- TV Series Episodes Section (Only shown when type === 'series') -->
@@ -816,6 +847,7 @@
                     </div>
                     <ul class="changelog-list">
                         <li><strong>Anti-Throttle 4 MiB Chunked VOD Proxy:</strong> Splits long HTTP VOD streams into fast parallel 4 MiB range chunks with automatic CDN redirect/token refresh and fixed 25s <code>vod-shield</code> opening watchdog so 10+ MB/s streams stop dropping to 100 KB/s or stalling mid-movie.</li>
+                        <li><strong>Franchise &amp; Universe Management (Instant Web Update):</strong> Chronological timelines inside detail sheets (e.g. <em>Dune: Part One → Part Two → Dune: Prophecy</em>), search Universe Banners, Library <em>Franchises &amp; Universes</em> custom/pinned sagas, and manual-only <em>Next in Saga</em> credits pill.</li>
                     </ul>
                 </div>
 
@@ -1914,7 +1946,9 @@
                 stremioAddons: window.StremioAddons ? window.StremioAddons.getAddons() : [],
                 torrServeUrl: window.StremioAddons ? window.StremioAddons.getTorrServeUrl() : '',
                 tmdbApiKey: (window.TmdbEngine && window.TmdbEngine.getApiKey) ? window.TmdbEngine.getApiKey() : '',
-                tidbApiKey: (window.StremioAddons && window.StremioAddons.getTidbApiKey) ? window.StremioAddons.getTidbApiKey() : ''
+                tidbApiKey: (window.StremioAddons && window.StremioAddons.getTidbApiKey) ? window.StremioAddons.getTidbApiKey() : '',
+                customFranchises: (window.FranchiseEngine && window.FranchiseEngine.getCustomFranchises) ? window.FranchiseEngine.getCustomFranchises() : [],
+                pinnedFranchises: (window.FranchiseEngine && window.FranchiseEngine.getPinnedFranchises) ? window.FranchiseEngine.getPinnedFranchises() : []
             };
             const jsonStr = JSON.stringify(payload, null, 2);
             if (window.AndroidBridge && window.AndroidBridge.copyToClipboard) {
@@ -1951,6 +1985,12 @@
                 }
                 if (typeof data.tidbApiKey === 'string' && window.StremioAddons && window.StremioAddons.setTidbApiKey) {
                     window.StremioAddons.setTidbApiKey(data.tidbApiKey);
+                }
+                if (Array.isArray(data.customFranchises) && window.FranchiseEngine && window.FranchiseEngine.saveCustomFranchises) {
+                    window.FranchiseEngine.saveCustomFranchises(data.customFranchises);
+                }
+                if (Array.isArray(data.pinnedFranchises) && window.FranchiseEngine && window.FranchiseEngine.savePinnedFranchises) {
+                    window.FranchiseEngine.savePinnedFranchises(data.pinnedFranchises);
                 }
                 if (typeof renderStremioAddonsList === 'function') renderStremioAddonsList();
                 renderProfilesList();
@@ -2169,7 +2209,7 @@
 
         // Initialize App with robust error shielding
         const APP_VERSION = '1.5.3';
-        const WEB_BUILD = 5;
+        const WEB_BUILD = 6;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
         const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
         let __manualUpdateCheckInFlight = false;
@@ -2481,7 +2521,18 @@
                 console.warn('Secondary setup notice:', err);
             }
 
-            // Detail & Sources Modal Close
+            // Detail & Sources Modal Close & Back Navigation
+            const detailNavBackBtn = document.getElementById('detailNavBackBtn');
+            if (detailNavBackBtn) {
+                detailNavBackBtn.addEventListener('click', () => {
+                    if (typeof detailNavStack !== 'undefined' && detailNavStack.length > 0) {
+                        const prev = detailNavStack.pop();
+                        openDetailModal(prev, { fromBack: true });
+                    } else {
+                        closeDetailModal();
+                    }
+                });
+            }
             const closeDetailBtn = document.getElementById('closeDetailBtn');
             const detailModal = document.getElementById('detailModal');
             if (closeDetailBtn) closeDetailBtn.addEventListener('click', closeDetailModal);
@@ -3967,13 +4018,13 @@
                 skipBtn.style.display = 'none';
             }
 
-            // 2. Exact Credits / Final-20s Manual Next Episode Pill (Series Only — never auto-advances)
-            const creditsCh = isSeriesVod
-                ? allSegments.find(ch => ch && ch.kind === 'credits' && pos >= ch.startSec && (ch.endSec == null || ch.endSec <= ch.startSec || pos <= ch.endSec + 10))
-                : null;
-            const hasExactCredits = isSeriesVod && allSegments.some(ch => ch && ch.kind === 'credits');
-            const inTailNextWindow = isSeriesVod && !hasExactCredits && window.__tidbState !== 'loading'
-                && dur > 180 && pos >= Math.max(120, dur - 20);
+            // 2. Exact Credits / Final Window Manual Next Pill (Series Episode OR Movie Franchise — never auto-advances)
+            const creditsCh = allSegments.find(ch => ch && ch.kind === 'credits' && pos >= ch.startSec && (ch.endSec == null || ch.endSec <= ch.startSec || pos <= ch.endSec + 10));
+            const hasExactCredits = allSegments.some(ch => ch && ch.kind === 'credits');
+            const inTailNextWindow = isSeriesVod
+                ? (!hasExactCredits && window.__tidbState !== 'loading' && dur > 180 && pos >= Math.max(120, dur - 20))
+                : (!hasExactCredits && Boolean(activeStreamSession.franchiseNext) && window.__tidbState !== 'loading' && dur > 300 && pos >= Math.max(180, dur - 25));
+
             if (isSeriesVod && !st.creditsDismissed && (creditsCh || inTailNextWindow)) {
                 const nextInfo = (typeof resolveNextSeriesEpisode === 'function')
                     ? resolveNextSeriesEpisode(activeStreamSession.params)
@@ -4005,6 +4056,42 @@
                             window.flushVodWatchProgress(getLiveVodPlaybackPosition(), getLiveVodDuration(), true);
                         }
                         if (typeof playNextSeriesEpisode === 'function') playNextSeriesEpisode();
+                    };
+                }
+                if (dismissBtn) {
+                    dismissBtn.onclick = (e) => {
+                        if (e) e.stopPropagation();
+                        st.creditsDismissed = true;
+                        clearVodAutoNextTimer();
+                        nextCard.style.display = 'none';
+                    };
+                }
+            } else if (!isSeriesVod && activeStreamSession.franchiseNext && !st.creditsDismissed && (creditsCh || inTailNextWindow)) {
+                const fn = activeStreamSession.franchiseNext;
+                const fName = activeStreamSession.franchiseName || 'Next in Saga';
+                const kickerEl = document.getElementById('vodNextEpKicker');
+                const titleEl = document.getElementById('vodNextEpTitle');
+                const subEl = document.getElementById('vodNextEpSub');
+                const playNextBtn = document.getElementById('vodNextEpPlayBtn');
+                const dismissBtn = document.getElementById('vodNextEpDismissBtn');
+
+                if (kickerEl) kickerEl.textContent = creditsCh ? '⏭ SKIP CREDITS • NEXT IN SAGA' : '🪐 NEXT IN SAGA';
+                if (titleEl) titleEl.textContent = `${fn.title}${fn.year ? ' (' + fn.year + ')' : ''}`;
+                if (subEl) subEl.textContent = `${fName} • Tap to continue`;
+
+                clearVodAutoNextTimer();
+                if (nextCard.style.display === 'none') {
+                    nextCard.style.display = 'flex';
+                }
+                if (playNextBtn) {
+                    playNextBtn.onclick = (e) => {
+                        if (e) e.stopPropagation();
+                        clearVodAutoNextTimer();
+                        st.endedHandled = true;
+                        if (typeof window.flushVodWatchProgress === 'function') {
+                            window.flushVodWatchProgress(getLiveVodPlaybackPosition(), getLiveVodDuration(), true);
+                        }
+                        if (typeof launchFranchiseNextTarget === 'function') launchFranchiseNextTarget(fn);
                     };
                 }
                 if (dismissBtn) {
@@ -4053,6 +4140,38 @@
                             window.flushVodWatchProgress(dur || getLiveVodPlaybackPosition(), dur, true);
                         }
                         if (typeof playNextSeriesEpisode === 'function') playNextSeriesEpisode();
+                    };
+                }
+                if (dismissBtn) {
+                    dismissBtn.onclick = (e) => {
+                        if (e) e.stopPropagation();
+                        st.creditsDismissed = true;
+                        if (nextCard) nextCard.style.display = 'none';
+                    };
+                }
+                if (nextCard) nextCard.style.display = 'flex';
+            } else if (activeStreamSession.params.type === 'movie' && activeStreamSession.franchiseNext && st && !st.creditsDismissed) {
+                clearVodAutoNextTimer();
+                const dur = getLiveVodDuration();
+                const fn = activeStreamSession.franchiseNext;
+                const fName = activeStreamSession.franchiseName || 'Next in Saga';
+                const nextCard = document.getElementById('vodNextEpisodeCard');
+                const kickerEl = document.getElementById('vodNextEpKicker');
+                const titleEl = document.getElementById('vodNextEpTitle');
+                const subEl = document.getElementById('vodNextEpSub');
+                const playNextBtn = document.getElementById('vodNextEpPlayBtn');
+                const dismissBtn = document.getElementById('vodNextEpDismissBtn');
+                if (kickerEl) kickerEl.textContent = '🪐 TITLE ENDED • NEXT IN SAGA';
+                if (titleEl) titleEl.textContent = `${fn.title}${fn.year ? ' (' + fn.year + ')' : ''}`;
+                if (subEl) subEl.textContent = `${fName} • Tap to continue`;
+                if (playNextBtn) {
+                    playNextBtn.onclick = (e) => {
+                        if (e) e.stopPropagation();
+                        st.endedHandled = true;
+                        if (typeof window.flushVodWatchProgress === 'function') {
+                            window.flushVodWatchProgress(dur || getLiveVodPlaybackPosition(), dur, true);
+                        }
+                        if (typeof launchFranchiseNextTarget === 'function') launchFranchiseNextTarget(fn);
                     };
                 }
                 if (dismissBtn) {
@@ -7140,8 +7259,10 @@
             movieFilterState.sortBy = 'popularity.desc';
 
             const filterView = document.getElementById('movieFilterView');
+            const uniWrap = document.getElementById('movieSearchUniverseWrap');
             const heroWrap = document.getElementById('movieHeroWrap');
             const railsContainer = document.getElementById('movieRailsContainer');
+            if (uniWrap) { uniWrap.style.display = 'none'; uniWrap.innerHTML = ''; }
             if (filterView) filterView.style.display = 'none';
             if (heroWrap) heroWrap.style.display = 'block';
             if (railsContainer) railsContainer.style.display = 'block';
@@ -7173,8 +7294,10 @@
             seriesFilterState.sortBy = 'popularity.desc';
 
             const filterView = document.getElementById('seriesFilterView');
+            const uniWrap = document.getElementById('seriesSearchUniverseWrap');
             const spotlightWrap = document.getElementById('seriesSpotlightWrap');
             const railsContainer = document.getElementById('seriesRailsContainer');
+            if (uniWrap) { uniWrap.style.display = 'none'; uniWrap.innerHTML = ''; }
             if (filterView) filterView.style.display = 'none';
             if (spotlightWrap) spotlightWrap.style.display = 'block';
             if (railsContainer) railsContainer.style.display = 'block';
@@ -7232,6 +7355,12 @@
 
                 const detailModal = document.getElementById('detailModal');
                 if (detailModal && detailModal.classList.contains('active')) {
+                    if (typeof detailNavStack !== 'undefined' && detailNavStack.length > 0) {
+                        console.log('[AndroidBack] Navigating back in detailModal franchise stack');
+                        const prev = detailNavStack.pop();
+                        openDetailModal(prev, { fromBack: true });
+                        return true;
+                    }
                     console.log('[AndroidBack] Closing detailModal');
                     closeDetailModal();
                     return true;
@@ -7411,6 +7540,8 @@
         let heroTimer = null;
         let heroSlideIndex = 0;
         let currentDetailItem = null;
+        let detailNavStack = [];
+        let detailFranchiseSeq = 0;
 
         // Movies Filter State
         const movieFilterState = {
@@ -7627,12 +7758,15 @@
                     if (clearMovieSearchBtn) clearMovieSearchBtn.style.display = q ? 'block' : 'none';
                     if (mTimer) clearTimeout(mTimer);
                     mTimer = setTimeout(async () => {
+                        const uniWrap = document.getElementById('movieSearchUniverseWrap');
                         if (!q) {
+                            if (uniWrap) { uniWrap.style.display = 'none'; uniWrap.innerHTML = ''; }
                             document.getElementById('movieFilterView').style.display = 'none';
                             document.getElementById('movieHeroWrap').style.display = 'block';
                             document.getElementById('movieRailsContainer').style.display = 'block';
                             return;
                         }
+                        if (uniWrap) { uniWrap.style.display = 'none'; uniWrap.innerHTML = ''; }
                         document.getElementById('movieHeroWrap').style.display = 'none';
                         document.getElementById('movieRailsContainer').style.display = 'none';
                         const fView = document.getElementById('movieFilterView');
@@ -7645,6 +7779,7 @@
                         fGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Searching titles...</span></div>';
                         try {
                             const movies = await searchUnifiedMedia(q, 'movie');
+                            renderSearchUniverseBanner('movieSearchUniverseWrap', q, movies, () => movieSearchInput.value.trim() === q);
                             fCount.textContent = `${movies.length} movies found`;
                             if (movies.length === 0) {
                                 fGrid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 30px; color: #8e94a5;">No movies found for "${escapeHtml(q)}". Try another title or add a catalog addon.</div>`;
@@ -7661,6 +7796,8 @@
                     clearMovieSearchBtn.addEventListener('click', () => {
                         movieSearchInput.value = '';
                         clearMovieSearchBtn.style.display = 'none';
+                        const uniWrap = document.getElementById('movieSearchUniverseWrap');
+                        if (uniWrap) { uniWrap.style.display = 'none'; uniWrap.innerHTML = ''; }
                         document.getElementById('movieFilterView').style.display = 'none';
                         document.getElementById('movieHeroWrap').style.display = 'block';
                         document.getElementById('movieRailsContainer').style.display = 'block';
@@ -7780,6 +7917,12 @@
                     if (heroPool.length === 0) heroPool = items;
                     railsHtml += buildMediaRailHtml(`${cat.name} (${cat.addonName})`, items.slice(0, 20), cat.isBuiltin ? '🎥' : '🧩');
                 }
+                const byocSagas = (window.FranchiseEngine && typeof window.FranchiseEngine.getFeaturedCollectionEntries === 'function')
+                    ? window.FranchiseEngine.getFeaturedCollectionEntries() : [];
+                if (byocSagas.length > 0) {
+                    rememberMediaItems(byocSagas);
+                    railsHtml += buildMediaRailHtml('Iconic Franchises & Sagas', byocSagas, '🪐');
+                }
                 if (heroPool.length > 0 && heroWrap && dotsWrap) {
                     renderHeroCarousel(heroWrap, dotsWrap, heroPool.slice(0, 5));
                 }
@@ -7829,6 +7972,12 @@
                 addRail(bollywood, 'Bollywood & Indian Blockbusters', '🏛️');
                 addRail(topRated, 'IMDb Top Rated of All Time', '🌟');
                 addRail(action, 'Hollywood Action & Thrillers', '⚡');
+                const tmdbSagas = (window.FranchiseEngine && typeof window.FranchiseEngine.getFeaturedCollectionEntries === 'function')
+                    ? window.FranchiseEngine.getFeaturedCollectionEntries() : [];
+                if (tmdbSagas.length > 0) {
+                    rememberMediaItems(tmdbSagas);
+                    railsHtml += buildMediaRailHtml('Iconic Franchises & Sagas', tmdbSagas, '🪐');
+                }
 
                 railsContainer.innerHTML = railsHtml || buildNoCatalogPromptHtml();
                 attachMediaCardEvents(railsContainer);
@@ -7904,12 +8053,15 @@
                     if (clearSeriesSearchBtn) clearSeriesSearchBtn.style.display = q ? 'block' : 'none';
                     if (sTimer) clearTimeout(sTimer);
                     sTimer = setTimeout(async () => {
+                        const uniWrap = document.getElementById('seriesSearchUniverseWrap');
                         if (!q) {
+                            if (uniWrap) { uniWrap.style.display = 'none'; uniWrap.innerHTML = ''; }
                             document.getElementById('seriesFilterView').style.display = 'none';
                             document.getElementById('seriesSpotlightWrap').style.display = 'block';
                             document.getElementById('seriesRailsContainer').style.display = 'block';
                             return;
                         }
+                        if (uniWrap) { uniWrap.style.display = 'none'; uniWrap.innerHTML = ''; }
                         document.getElementById('seriesSpotlightWrap').style.display = 'none';
                         document.getElementById('seriesRailsContainer').style.display = 'none';
                         const fView = document.getElementById('seriesFilterView');
@@ -7922,6 +8074,7 @@
                         fGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Searching TV shows...</span></div>';
                         try {
                             const series = await searchUnifiedMedia(q, 'series');
+                            renderSearchUniverseBanner('seriesSearchUniverseWrap', q, series, () => seriesSearchInput.value.trim() === q);
                             fCount.textContent = `${series.length} series found`;
                             if (series.length === 0) {
                                 fGrid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 30px; color: #8e94a5;">No TV series found for "${escapeHtml(q)}". Try another title.</div>`;
@@ -7938,6 +8091,8 @@
                     clearSeriesSearchBtn.addEventListener('click', () => {
                         seriesSearchInput.value = '';
                         clearSeriesSearchBtn.style.display = 'none';
+                        const uniWrap = document.getElementById('seriesSearchUniverseWrap');
+                        if (uniWrap) { uniWrap.style.display = 'none'; uniWrap.innerHTML = ''; }
                         document.getElementById('seriesFilterView').style.display = 'none';
                         document.getElementById('seriesSpotlightWrap').style.display = 'block';
                         document.getElementById('seriesRailsContainer').style.display = 'block';
@@ -8319,13 +8474,26 @@
         // -------------------------------------------------------------
         // TITLE DETAIL MODAL (FULL TMDB/IMDB DATA + TRAILERS)
         // -------------------------------------------------------------
-        async function openDetailModal(initialItem) {
+        async function openDetailModal(initialItem, navOpts = {}) {
             if (!initialItem) return;
+            const modal = document.getElementById('detailModal');
+            if (navOpts && navOpts.pushFrom) {
+                const top = detailNavStack[detailNavStack.length - 1];
+                if (!top || String(top.id) !== String(navOpts.pushFrom.id)) {
+                    detailNavStack.push(navOpts.pushFrom);
+                }
+            } else if (!navOpts.fromBack && (!modal || !modal.classList.contains('active'))) {
+                detailNavStack = [];
+            }
+            const backNavBtn = document.getElementById('detailNavBackBtn');
+            if (backNavBtn) backNavBtn.style.display = detailNavStack.length > 0 ? 'inline-flex' : 'none';
+
             currentDetailItem = initialItem;
             if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
 
-            const modal = document.getElementById('detailModal');
             const detailSheet = document.getElementById('detailSheet');
+            const fSec = document.getElementById('detailFranchiseSection');
+            if (fSec) fSec.style.display = 'none';
             const backdrop = document.getElementById('detailBackdrop');
             const poster = document.getElementById('detailPoster');
             const title = document.getElementById('detailTitle');
@@ -8618,6 +8786,8 @@
                 } else {
                     seriesSection.style.display = 'none';
                 }
+
+                renderDetailFranchiseSection(fullItem || initialItem);
             } catch (err) {
                 console.error('Detail fetch error:', err);
             }
@@ -8626,6 +8796,11 @@
         function closeDetailModal() {
             const modal = document.getElementById('detailModal');
             if (modal) modal.classList.remove('active');
+            const backNavBtn = document.getElementById('detailNavBackBtn');
+            if (backNavBtn) backNavBtn.style.display = 'none';
+            const fSec = document.getElementById('detailFranchiseSection');
+            if (fSec) fSec.style.display = 'none';
+            detailNavStack = [];
             currentDetailItem = null;
         }
 
@@ -8922,6 +9097,9 @@
                 renderStreamServerBar(activeStreamSession);
                 startWatchProgressTracker();
                 loadIntroDbSegmentsForSession(activeStreamSession, streamResolutionSeq);
+                if (p && p.type === 'movie' && typeof loadFranchiseNextForSession === 'function') {
+                    loadFranchiseNextForSession(activeStreamSession);
+                }
             }
             return true;
         }
@@ -9142,6 +9320,9 @@
             renderStreamServerBar(activeStreamSession);
             startWatchProgressTracker();
             loadIntroDbSegmentsForSession(activeStreamSession, reqSeq);
+            if (isMovie && typeof loadFranchiseNextForSession === 'function') {
+                loadFranchiseNextForSession(activeStreamSession);
+            }
         }
 
         function renderStreamServerBar(session) {
@@ -10345,7 +10526,410 @@
         function renderLibraryPane() {
             renderContinueWatching();
             renderWatchlist();
+            if (typeof renderLibraryFranchises === 'function') renderLibraryFranchises();
             renderFavoriteChannels();
+        }
+
+        // -------------------------------------------------------------
+        // FRANCHISE & UNIVERSE UI (DETAIL TIMELINE, SEARCH BANNER, LIBRARY, NEXT PART)
+        // -------------------------------------------------------------
+        function renderFranchiseTimelineHtml(parts, currentItem, fe) {
+            return (parts || []).map((part, idx) => {
+                const isCur = currentItem && fe.itemsMatch(part, currentItem);
+                const poster = escapeHtml(part.poster || fe.fallbackPosterForPart(part));
+                let statusHtml = '';
+                if (part.isUpcoming) {
+                    statusHtml = '<span class="franchise-part-status status-upcoming">Upcoming</span>';
+                } else if (isCur) {
+                    statusHtml = '<span class="franchise-part-status status-current">Viewing</span>';
+                } else if (part.isWatched) {
+                    statusHtml = '<span class="franchise-part-status status-watched">✓ Watched</span>';
+                } else if (part.progressPercent > 3) {
+                    statusHtml = `<span class="franchise-part-status status-resume">${Math.round(part.progressPercent)}%</span>`;
+                } else if (part.type === 'series') {
+                    statusHtml = '<span class="franchise-part-status status-series">Series</span>';
+                }
+                const progBar = (part.progressPercent > 3 && !part.isWatched)
+                    ? `<div class="franchise-part-prog"><div class="franchise-part-prog-fill" style="width:${Math.min(100, Math.round(part.progressPercent))}%"></div></div>`
+                    : '';
+                const typeTag = part.type === 'series' ? 'TV' : 'Movie';
+                return `
+                    <div class="franchise-part-card ${isCur ? 'is-current' : ''} ${part.isUpcoming ? 'is-upcoming' : ''}" data-part-idx="${idx}">
+                        <div class="franchise-part-poster-wrap">
+                            <img class="franchise-part-poster" src="${poster}" loading="lazy" alt="${escapeHtml(part.title || '')}" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=400&h=600&q=80';">
+                            <span class="franchise-part-order">#${idx + 1}</span>
+                            ${statusHtml}
+                            ${progBar}
+                        </div>
+                        <div class="franchise-part-meta">
+                            <div class="franchise-part-title">${escapeHtml(part.title || 'Untitled')}</div>
+                            <div class="franchise-part-year">${escapeHtml(part.year || '')} • ${typeTag}</div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function attachFranchiseTrackEvents(trackEl, parts, pushFromItem) {
+            if (!trackEl || !Array.isArray(parts)) return;
+            rememberMediaItems(parts);
+            trackEl.querySelectorAll('.franchise-part-card').forEach(card => {
+                card.addEventListener('click', () => {
+                    const idx = parseInt(card.dataset.partIdx, 10);
+                    const part = parts[idx];
+                    if (!part) return;
+                    if (pushFromItem && window.FranchiseEngine && window.FranchiseEngine.itemsMatch(part, pushFromItem)) {
+                        return;
+                    }
+                    openDetailModal(part, pushFromItem ? { pushFrom: pushFromItem } : {});
+                });
+            });
+        }
+
+        function openUniversePickerModal(item) {
+            const fe = window.FranchiseEngine;
+            if (!fe) return;
+            let overlay = document.getElementById('universePickerOverlay');
+            if (!overlay) {
+                overlay = document.createElement('div');
+                overlay.id = 'universePickerOverlay';
+                overlay.className = 'modal-overlay';
+                overlay.innerHTML = `
+                    <div class="modal-content" style="max-width: 420px; width: 92%; padding: 16px; border-radius: 16px;">
+                        <div class="modal-header" style="padding: 0 0 10px 0;">
+                            <div class="modal-title" style="font-size: 16px; font-weight: 700;">🪐 Custom Universes</div>
+                            <button class="modal-close-btn" id="closeUniversePickerBtn">✕</button>
+                        </div>
+                        <div id="universePickerSub" style="font-size: 12px; color: #9aa0b4; margin-bottom: 10px;"></div>
+                        <div id="universePickerList" style="display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; margin-bottom: 12px;"></div>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="newUniverseNameInput" placeholder="New universe name (e.g. Dune Saga)" style="flex: 1; padding: 9px 11px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.16); background: rgba(15,20,34,0.9); color: #fff; font-size: 13px;" />
+                            <button class="franchise-chip-btn active" id="createUniverseConfirmBtn">Create</button>
+                        </div>
+                    </div>
+                `;
+                document.body.appendChild(overlay);
+                overlay.addEventListener('click', (e) => {
+                    if (e.target === overlay) overlay.classList.remove('active');
+                });
+                const closeBtn = document.getElementById('closeUniversePickerBtn');
+                if (closeBtn) closeBtn.onclick = () => overlay.classList.remove('active');
+            }
+
+            const subEl = document.getElementById('universePickerSub');
+            const listEl = document.getElementById('universePickerList');
+            const nameInput = document.getElementById('newUniverseNameInput');
+            const createBtn = document.getElementById('createUniverseConfirmBtn');
+
+            if (subEl) {
+                subEl.textContent = item
+                    ? `Add "${item.title}" to a custom watch-order universe or create a new one:`
+                    : 'Create a new custom Universe / Franchise watch order:';
+            }
+            if (nameInput) nameInput.value = '';
+
+            const customs = fe.getCustomFranchises();
+            if (listEl) {
+                if (item && customs.length > 0) {
+                    listEl.innerHTML = customs.map(u => {
+                        const hasItem = Array.isArray(u.parts) && u.parts.some(p => fe.itemsMatch(p, item));
+                        return `
+                            <button class="franchise-chip-btn ${hasItem ? 'active' : ''}" data-uid="${escapeHtml(u.id)}" style="justify-content: space-between; display: flex; width: 100%; padding: 8px 12px; font-size: 12.5px;">
+                                <span>${escapeHtml(u.name)} (${(u.parts || []).length} titles)</span>
+                                <span>${hasItem ? '✓ Added' : '+ Add'}</span>
+                            </button>
+                        `;
+                    }).join('');
+                    listEl.querySelectorAll('button[data-uid]').forEach(btn => {
+                        btn.onclick = () => {
+                            const uid = btn.dataset.uid;
+                            const added = fe.addItemToFranchise(uid, item);
+                            showToast(added ? `Added "${item.title}" to universe` : `Already in universe`);
+                            overlay.classList.remove('active');
+                            if (currentDetailItem) renderDetailFranchiseSection(currentDetailItem);
+                            if (activeTab === 'paneLibrary') renderLibraryFranchises();
+                        };
+                    });
+                } else {
+                    listEl.innerHTML = customs.length === 0
+                        ? '<div style="font-size: 12px; color: #7f869c; padding: 6px 0;">No custom universes yet. Create one below!</div>'
+                        : '';
+                }
+            }
+
+            if (createBtn && nameInput) {
+                createBtn.onclick = () => {
+                    const name = nameInput.value.trim();
+                    if (!name) {
+                        showToast('Enter a universe name');
+                        return;
+                    }
+                    fe.createCustomFranchise(name, item || null);
+                    showToast(item ? `Created "${name}" with ${item.title}` : `Created universe "${name}"`);
+                    overlay.classList.remove('active');
+                    if (currentDetailItem) renderDetailFranchiseSection(currentDetailItem);
+                    if (activeTab === 'paneLibrary') renderLibraryFranchises();
+                };
+            }
+
+            overlay.classList.add('active');
+        }
+
+        async function renderDetailFranchiseSection(item) {
+            const fe = window.FranchiseEngine;
+            const sec = document.getElementById('detailFranchiseSection');
+            const titleEl = document.getElementById('detailFranchiseTitle');
+            const progEl = document.getElementById('detailFranchiseProgress');
+            const trackEl = document.getElementById('detailFranchiseTrack');
+            const pinBtn = document.getElementById('detailPinFranchiseBtn');
+            const addBtn = document.getElementById('detailAddToUniverseBtn');
+            if (!fe || !sec || !trackEl || !item) return;
+
+            const reqSeq = ++detailFranchiseSeq;
+            if (addBtn) {
+                addBtn.onclick = () => openUniversePickerModal(currentDetailItem || item);
+            }
+
+            try {
+                const franchise = await fe.resolveFranchiseForItem(item, {
+                    tmdb,
+                    hasTmdbKey: hasTmdbKeyConfigured(),
+                    stremioAddons: window.StremioAddons
+                });
+                if (reqSeq !== detailFranchiseSeq || !currentDetailItem) return;
+
+                if (!franchise || !Array.isArray(franchise.parts) || franchise.parts.length < 2) {
+                    sec.style.display = 'none';
+                    return;
+                }
+
+                const prog = fe.computeFranchiseProgress(franchise.parts, getWatchHistory());
+                if (titleEl) titleEl.textContent = franchise.name || 'Universe & Franchise';
+                if (progEl) progEl.textContent = `${prog.watchedCount}/${prog.releasedCount} watched`;
+
+                if (pinBtn) {
+                    if (franchise.isCustom) {
+                        pinBtn.style.display = 'inline-flex';
+                        pinBtn.classList.add('active');
+                        pinBtn.textContent = '✓ Custom Saga';
+                        pinBtn.onclick = () => {
+                            if (typeof switchTab === 'function') {
+                                closeDetailModal();
+                                switchTab('paneLibrary');
+                            }
+                        };
+                    } else {
+                        pinBtn.style.display = 'inline-flex';
+                        const syncPinLabel = () => {
+                            const pinned = fe.isFranchisePinned(franchise.id) || fe.isFranchisePinned(franchise.name);
+                            pinBtn.classList.toggle('active', pinned);
+                            pinBtn.textContent = pinned ? '✓ Saved Saga' : '+ Save Saga';
+                        };
+                        syncPinLabel();
+                        pinBtn.onclick = () => {
+                            const currentlyPinned = fe.isFranchisePinned(franchise.id) || fe.isFranchisePinned(franchise.name);
+                            if (currentlyPinned) {
+                                fe.deleteCustomFranchise(franchise.id);
+                                showToast(`Removed "${franchise.name}" from Library`);
+                            } else {
+                                fe.pinFranchise(franchise);
+                                showToast(`Saved "${franchise.name}" to My Library`);
+                            }
+                            syncPinLabel();
+                            if (activeTab === 'paneLibrary') renderLibraryFranchises();
+                        };
+                    }
+                }
+
+                trackEl.innerHTML = renderFranchiseTimelineHtml(prog.parts, item, fe);
+                attachFranchiseTrackEvents(trackEl, prog.parts, item);
+                sec.style.display = 'block';
+            } catch (e) {
+                console.warn('[FranchiseUI] detail timeline error:', e);
+            }
+        }
+
+        async function renderSearchUniverseBanner(wrapId, query, results, isStillActiveFn) {
+            const fe = window.FranchiseEngine;
+            const wrap = document.getElementById(wrapId);
+            if (!fe || !wrap) return;
+            try {
+                const franchise = await fe.resolveSearchUniverse(query, results, {
+                    tmdb,
+                    hasTmdbKey: hasTmdbKeyConfigured(),
+                    stremioAddons: window.StremioAddons
+                });
+                if (typeof isStillActiveFn === 'function' && !isStillActiveFn()) return;
+                if (!franchise || !Array.isArray(franchise.parts) || franchise.parts.length < 2) {
+                    wrap.style.display = 'none';
+                    wrap.innerHTML = '';
+                    return;
+                }
+                const prog = fe.computeFranchiseProgress(franchise.parts, getWatchHistory());
+                wrap.innerHTML = `
+                    <div class="search-universe-banner">
+                        <div class="franchise-header-row">
+                            <div class="franchise-title-group">
+                                <span style="font-size: 13.5px; font-weight: 800; color: #fff;">🪐 ${escapeHtml(franchise.name)}</span>
+                                <span class="franchise-progress-pill">${prog.watchedCount}/${prog.releasedCount} watched</span>
+                            </div>
+                            <button class="franchise-chip-btn" id="${wrapId}_SaveBtn">${fe.isFranchisePinned(franchise.id) ? '✓ Saved' : '+ Save Saga'}</button>
+                        </div>
+                        <div class="franchise-timeline-track">${renderFranchiseTimelineHtml(prog.parts, null, fe)}</div>
+                    </div>
+                `;
+                wrap.style.display = 'block';
+                const track = wrap.querySelector('.franchise-timeline-track');
+                attachFranchiseTrackEvents(track, prog.parts, null);
+                const saveBtn = document.getElementById(`${wrapId}_SaveBtn`);
+                if (saveBtn) {
+                    saveBtn.onclick = () => {
+                        if (fe.isFranchisePinned(franchise.id)) {
+                            fe.deleteCustomFranchise(franchise.id);
+                            saveBtn.textContent = '+ Save Saga';
+                        } else {
+                            fe.pinFranchise(franchise);
+                            saveBtn.textContent = '✓ Saved';
+                            showToast(`Saved "${franchise.name}" to My Library`);
+                        }
+                    };
+                }
+            } catch (e) {
+                console.warn('[FranchiseUI] search banner error:', e);
+            }
+        }
+
+        function renderLibraryFranchises() {
+            const fe = window.FranchiseEngine;
+            const grid = document.getElementById('franchiseLibraryGrid');
+            const count = document.getElementById('franchiseLibraryCount');
+            const newBtn = document.getElementById('btnNewUniverse');
+            if (newBtn) newBtn.onclick = () => openUniversePickerModal(null);
+            if (!fe || !grid) return;
+
+            const all = fe.getAllLibraryFranchises();
+            if (count) count.textContent = `${all.length} ${all.length === 1 ? 'saga' : 'sagas'}`;
+            if (all.length === 0) {
+                grid.innerHTML = '<div style="grid-column: 1/-1; padding: 20px; text-align: center; color: #8e94a5; font-size: 13px;">No saved sagas or custom universes yet. Open any franchise film (e.g. <em>Dune</em>) and tap <b>+ Save Saga</b> or <b>+ Universe</b>.</div>';
+                return;
+            }
+
+            const hist = getWatchHistory();
+            grid.innerHTML = all.map((fr, fIdx) => {
+                const prog = fe.computeFranchiseProgress(fr.parts || [], hist);
+                const pct = prog.releasedCount > 0 ? Math.round((prog.watchedCount / prog.releasedCount) * 100) : 0;
+                const rowsHtml = prog.parts.map((p, pIdx) => {
+                    const controls = fr.isCustom
+                        ? `<span style="display:inline-flex; gap:4px; flex-shrink:0;">
+                               <button class="franchise-chip-btn lib-fr-move" data-fid="${escapeHtml(fr.id)}" data-pid="${escapeHtml(String(p.id))}" data-dir="-1" style="padding:2px 6px;">↑</button>
+                               <button class="franchise-chip-btn lib-fr-move" data-fid="${escapeHtml(fr.id)}" data-pid="${escapeHtml(String(p.id))}" data-dir="1" style="padding:2px 6px;">↓</button>
+                               <button class="franchise-chip-btn lib-fr-rem" data-fid="${escapeHtml(fr.id)}" data-pid="${escapeHtml(String(p.id))}" style="padding:2px 6px;">✕</button>
+                           </span>`
+                        : `<span style="font-size:10.5px; color:${p.isWatched ? '#30d158' : '#8e94a5'};">${p.isWatched ? '✓' : (p.isUpcoming ? 'Soon' : `${p.year || ''}`)}</span>`;
+                    return `
+                        <div class="library-franchise-part-row">
+                            <span class="lib-fr-open" data-fidx="${fIdx}" data-pidx="${pIdx}" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; font-size:12px;">
+                                <b>#${pIdx + 1}</b> ${escapeHtml(p.title || 'Untitled')} <span style="color:#8e94a5;">(${p.type === 'series' ? 'TV' : 'Movie'})</span>
+                            </span>
+                            ${controls}
+                        </div>
+                    `;
+                }).join('');
+
+                return `
+                    <div class="library-franchise-card" data-fidx="${fIdx}">
+                        <div class="library-franchise-top">
+                            <div>
+                                <div class="library-franchise-name">${escapeHtml(fr.name)}</div>
+                                <div class="library-franchise-sub">${fr.isCustom ? 'Custom Universe' : 'Pinned Saga'} • ${prog.watchedCount}/${prog.releasedCount} watched (${prog.totalCount} total)</div>
+                            </div>
+                            <button class="franchise-chip-btn lib-fr-del" data-fid="${escapeHtml(fr.id)}" title="Remove">🗑</button>
+                        </div>
+                        <div class="library-franchise-bar"><div class="library-franchise-bar-fill" style="width:${pct}%"></div></div>
+                        <div class="library-franchise-parts">${rowsHtml}</div>
+                        <div class="library-franchise-actions">
+                            <button class="franchise-chip-btn active lib-fr-next" data-fidx="${fIdx}">▶ Next: ${escapeHtml((prog.nextToWatch && prog.nextToWatch.title) || 'Open')}</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            grid.querySelectorAll('.lib-fr-open').forEach(el => {
+                el.addEventListener('click', () => {
+                    const fr = all[parseInt(el.dataset.fidx, 10)];
+                    const part = fr && fr.parts && fr.parts[parseInt(el.dataset.pidx, 10)];
+                    if (part) openDetailModal(part);
+                });
+            });
+            grid.querySelectorAll('.lib-fr-next').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const fr = all[parseInt(btn.dataset.fidx, 10)];
+                    if (!fr) return;
+                    const prog = fe.computeFranchiseProgress(fr.parts || [], getWatchHistory());
+                    if (prog.nextToWatch) openDetailModal(prog.nextToWatch);
+                });
+            });
+            grid.querySelectorAll('.lib-fr-move').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    fe.moveItemInFranchise(btn.dataset.fid, btn.dataset.pid, parseInt(btn.dataset.dir, 10));
+                    renderLibraryFranchises();
+                });
+            });
+            grid.querySelectorAll('.lib-fr-rem').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    fe.removeItemFromFranchise(btn.dataset.fid, btn.dataset.pid);
+                    renderLibraryFranchises();
+                });
+            });
+            grid.querySelectorAll('.lib-fr-del').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    fe.deleteCustomFranchise(btn.dataset.fid);
+                    renderLibraryFranchises();
+                });
+            });
+        }
+
+        async function loadFranchiseNextForSession(session) {
+            const fe = window.FranchiseEngine;
+            if (!fe || !session || !session.params || !session.params.item || session.params.type !== 'movie') return;
+            try {
+                const franchise = await fe.resolveFranchiseForItem(session.params.item, {
+                    tmdb,
+                    hasTmdbKey: hasTmdbKeyConfigured(),
+                    stremioAddons: window.StremioAddons
+                });
+                if (!franchise || activeStreamSession !== session) return;
+                const nextPart = fe.findNextInFranchise(franchise, session.params.item);
+                if (nextPart && activeStreamSession === session) {
+                    session.franchiseNext = nextPart;
+                    session.franchiseName = franchise.name;
+                }
+            } catch (e) {
+                console.warn('[FranchisePlayer] next resolve skipped:', e);
+            }
+        }
+
+        function launchFranchiseNextTarget(fn) {
+            if (!fn) return;
+            if (typeof resetVodSkipOverlays === 'function') resetVodSkipOverlays();
+            if (fn.type === 'series') {
+                if (window.AndroidBridge && window.AndroidBridge.exitFullScreen) {
+                    try { window.AndroidBridge.exitFullScreen(); } catch (e) {}
+                }
+                openDetailModal(fn);
+                return;
+            }
+            const resumePos = (typeof getSavedVodPosition === 'function') ? getSavedVodPosition(fn, 'movie') : 0;
+            startStreamingMedia({
+                item: fn,
+                type: 'movie',
+                stremioId: fn.stremioId || fn.imdbId || (typeof fn.id === 'string' && !/^\d+$/.test(fn.id) ? fn.id : undefined),
+                position: resumePos
+            });
+            showToast(`Loading Next Part: ${fn.title}`);
         }
 
         function getWatchlist() {

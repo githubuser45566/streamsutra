@@ -1883,3 +1883,164 @@ test('33. Top-left stream download speed & % downloaded HUD across LibVLC and HL
     sandbox.window.resetStreamNetworkBadge();
     assert.strictEqual(badgeEl.style.display, 'none');
 });
+
+test('34. Franchise & Universe Engine (Dune, TMDb + Zero-Key Cinemeta, Custom CRUD, Manual Next-in-Saga)', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const ROOT = path.resolve(__dirname, '..');
+
+    delete require.cache[require.resolve('../assets/franchise_engine.js')];
+    delete require.cache[require.resolve('../assets/tmdb_engine.js')];
+    const FranchiseEngine = require('../assets/franchise_engine.js');
+    const TmdbEngine = require('../assets/tmdb_engine.js');
+
+    // Mock localStorage
+    const store = {};
+    global.localStorage = {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: (k) => { delete store[k]; }
+    };
+
+    try {
+        // 1. Title root normalization & zero-key Dune resolution (Movie + Series chronological merge)
+        assert.strictEqual(FranchiseEngine.extractFranchiseRoot('Dune: Part Two'), 'dune');
+        assert.strictEqual(FranchiseEngine.extractFranchiseRoot('John Wick: Chapter 4'), 'john wick');
+
+        const mockStremio = {
+            searchCatalogs: async (q, type) => {
+                if (type === 'movie') {
+                    return [{ id: 'tt15239678', imdbId: 'tt15239678', type: 'movie', title: 'Dune: Part Two', year: '2024', poster: 'https://img/dune2.jpg' }];
+                }
+                return [{ id: 'tt10466872', imdbId: 'tt10466872', type: 'series', title: 'Dune: Prophecy', year: '2024', poster: 'https://img/prophecy.jpg' }];
+            }
+        };
+
+        const duneUniverse = await FranchiseEngine.resolveFranchiseForItem(
+            { id: 'tt1160419', imdbId: 'tt1160419', type: 'movie', title: 'Dune: Part One', year: '2021' },
+            { hasTmdbKey: false, stremioAddons: mockStremio }
+        );
+        assert.ok(duneUniverse && duneUniverse.parts.length >= 4);
+        assert.strictEqual(duneUniverse.name, 'Dune Universe');
+        assert.strictEqual(duneUniverse.parts[0].title, 'Dune (1984)');
+        assert.ok(duneUniverse.parts.some(p => p.title === 'Dune: Prophecy' && p.type === 'series'));
+
+        // findNextInFranchise skips released order -> upcoming (year > currentYear) excluded
+        const nextAfterOne = FranchiseEngine.findNextInFranchise(duneUniverse, { imdbId: 'tt1160419', type: 'movie', title: 'Dune: Part One' });
+        assert.strictEqual(nextAfterOne.title, 'Dune: Part Two');
+        const nextAfterProphecy = FranchiseEngine.findNextInFranchise(duneUniverse, { imdbId: 'tt10466872', type: 'series', title: 'Dune: Prophecy' });
+        assert.strictEqual(nextAfterProphecy, null, 'Upcoming Dune: Part Three must not be suggested as playable Next');
+
+        // Progress calculation
+        const prog = FranchiseEngine.computeFranchiseProgress(duneUniverse.parts, [
+            { id: 'tt1160419', type: 'movie', title: 'Dune: Part One', percent: 95, completed: true }
+        ]);
+        assert.strictEqual(prog.watchedCount, 1);
+        assert.strictEqual(prog.nextToWatch.title, 'Dune (1984)');
+
+        // 2. TMDb Collection & normalizeDetailedItem belongs_to_collection support
+        const origFetch = global.fetch;
+        global.fetch = async (url) => {
+            if (url.includes('/collection/726871')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        id: 726871,
+                        name: 'Dune Collection',
+                        parts: [
+                            { id: 438631, title: 'Dune', release_date: '2021-10-22', poster_path: '/d1.jpg', vote_average: 7.8 },
+                            { id: 693134, title: 'Dune: Part Two', release_date: '2024-02-27', poster_path: '/d2.jpg', vote_average: 8.2 }
+                        ]
+                    })
+                };
+            }
+            if (url.includes('/movie/438631')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        id: 438631,
+                        title: 'Dune',
+                        release_date: '2021-10-22',
+                        belongs_to_collection: { id: 726871, name: 'Dune Collection' },
+                        genres: [{ name: 'Sci-Fi' }]
+                    })
+                };
+            }
+            return { ok: true, json: async () => ({ results: [] }) };
+        };
+        try {
+            TmdbEngine.setApiKey('test_key_123');
+            const col = await TmdbEngine.getCollection(726871);
+            assert.strictEqual(col.name, 'Dune Collection');
+            assert.strictEqual(col.parts.length, 2);
+            const det = await TmdbEngine.getDetails('movie', 438631);
+            assert.strictEqual(det.collection.id, 726871);
+        } finally {
+            global.fetch = origFetch;
+            TmdbEngine.setApiKey('');
+        }
+
+        // 3. Custom Universe CRUD + reorder + pin
+        const cf = FranchiseEngine.createCustomFranchise('My Arrakis Order', { id: 'tt1160419', type: 'movie', title: 'Dune: Part One', year: '2021' });
+        assert.ok(cf && cf.id.startsWith('custom:'));
+        FranchiseEngine.addItemToFranchise(cf.id, { id: 'tt15239678', type: 'movie', title: 'Dune: Part Two', year: '2024' });
+        FranchiseEngine.moveItemInFranchise(cf.id, 'tt15239678', -1);
+        const reloaded = FranchiseEngine.getCustomFranchises().find(f => f.id === cf.id);
+        assert.strictEqual(reloaded.parts[0].title, 'Dune: Part Two');
+        FranchiseEngine.pinFranchise(duneUniverse);
+        assert.strictEqual(FranchiseEngine.getAllLibraryFranchises().length, 2);
+        FranchiseEngine.deleteCustomFranchise(cf.id);
+        FranchiseEngine.deleteCustomFranchise(duneUniverse.id);
+        assert.strictEqual(FranchiseEngine.getAllLibraryFranchises().length, 0);
+
+        // 4. HTML wiring & Manual-only Next in Saga pill + OTA manifest check
+        const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+        const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/ota_manifest.json'), 'utf8'));
+        assert.ok(html.includes('<script src="franchise_engine.js"></script>'));
+        assert.ok(html.includes('id="detailFranchiseSection"') && html.includes('id="franchiseLibrarySection"'));
+        assert.ok(manifest.files.some(f => f.path === 'franchise_engine.js'), 'OTA manifest must include franchise_engine.js');
+
+        const vodMatch = html.match(/window\.__vodChapters = \[\];[\s\S]*?function handleVodVideoEnded\(\) \{[\s\S]*?\n\s{8}\}/);
+        assert.ok(vodMatch);
+        const makeEl = () => ({ style: { display: 'none' }, textContent: '', onclick: null });
+        const dom = {
+            vodSkipIntroBtn: makeEl(),
+            vodNextEpisodeCard: makeEl(),
+            vodNextEpKicker: makeEl(),
+            vodNextEpTitle: makeEl(),
+            vodNextEpSub: makeEl(),
+            vodNextEpPlayBtn: makeEl(),
+            vodNextEpDismissBtn: makeEl()
+        };
+        let launchedNext = null;
+        const sandbox = {
+            localStorage: { getItem: () => null, setItem: () => {} },
+            document: { body: { classList: { contains: () => false } }, getElementById: (id) => dom[id] || null },
+            window: { __vlcNativeState: { active: true, time: 0, duration: 1500, paused: false } },
+            art: null,
+            video: null,
+            activeStreamSession: {
+                params: { type: 'movie', item: { id: 'tt1160419', type: 'movie', title: 'Dune: Part One' } },
+                franchiseName: 'Dune Universe',
+                franchiseNext: { id: 'tt15239678', type: 'movie', title: 'Dune: Part Two', year: '2024' }
+            },
+            launchFranchiseNextTarget: (fn) => { launchedNext = fn; },
+            setInterval: () => 1,
+            clearInterval: () => {}
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(vodMatch[0], sandbox);
+        sandbox.window.__tidbState = 'empty';
+        sandbox.updateVodSkipOverlays(1415, 1500);
+        assert.strictEqual(dom.vodNextEpisodeCard.style.display, 'none', 'No early -85s Next in Saga pill before tail/credits');
+        sandbox.handleVodVideoEnded();
+        assert.strictEqual(dom.vodNextEpisodeCard.style.display, 'flex');
+        assert.ok(dom.vodNextEpTitle.textContent.includes('Dune: Part Two'));
+        assert.strictEqual(launchedNext, null, 'Next in Saga must NEVER auto-advance without user click');
+        dom.vodNextEpPlayBtn.onclick({ stopPropagation() {} });
+        assert.strictEqual(launchedNext.title, 'Dune: Part Two');
+    } finally {
+        delete global.localStorage;
+    }
+});

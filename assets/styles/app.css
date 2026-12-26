@@ -6303,3 +6303,251 @@ body.vlc-native-active #artplayerMount .art-subtitle,
 .channel-card:active {
     transform: scale(0.98);
 }
+
+/* FRANCHISE & UNIVERSE TIMELINE / LIBRARY CARDS */
+.detail-back-nav-btn {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 25;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(10, 15, 28, 0.84);
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    color: #e2e8f0;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+}
+.detail-franchise-section {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.franchise-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+.franchise-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+.franchise-progress-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    color: #38bdf8;
+    white-space: nowrap;
+}
+.franchise-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.franchise-chip-btn {
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #e2e8f0;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.franchise-chip-btn.active {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: rgba(16, 185, 129, 0.55);
+    color: #6ee7b7;
+}
+.franchise-timeline-track {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    padding-bottom: 6px;
+    scrollbar-width: none;
+}
+.franchise-timeline-track::-webkit-scrollbar {
+    display: none;
+}
+.franchise-part-card {
+    flex: 0 0 112px;
+    display: flex;
+    flex-direction: column;
+    border-radius: 10px;
+    overflow: hidden;
+    background: rgba(20, 26, 42, 0.85);
+    border: 1.5px solid rgba(255, 255, 255, 0.1);
+    cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.franchise-part-card.active {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45);
+}
+.franchise-part-card.upcoming {
+    opacity: 0.72;
+}
+.franchise-part-card:active {
+    transform: scale(0.96);
+}
+.franchise-part-poster-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 2 / 3;
+    background: #0f172a;
+}
+.franchise-part-poster {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.franchise-part-order {
+    position: absolute;
+    top: 5px;
+    left: 5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(10, 15, 28, 0.85);
+    color: #f8fafc;
+    font-size: 10px;
+    font-weight: 800;
+}
+.franchise-part-status {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    padding: 2px 5px;
+    border-radius: 5px;
+    font-size: 9px;
+    font-weight: 800;
+    background: rgba(15, 23, 42, 0.85);
+    color: #cbd5e1;
+}
+.franchise-part-status.watched {
+    background: rgba(16, 185, 129, 0.9);
+    color: #052e16;
+}
+.franchise-part-status.series {
+    background: rgba(168, 85, 247, 0.88);
+    color: #ffffff;
+}
+.franchise-part-status.upcoming {
+    background: rgba(245, 158, 11, 0.88);
+    color: #1f1300;
+}
+.franchise-part-prog {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    background: rgba(255, 255, 255, 0.2);
+}
+.franchise-part-prog-fill {
+    height: 100%;
+    background: #38bdf8;
+}
+.franchise-part-meta {
+    padding: 6px 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.franchise-part-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: #f1f5f9;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.25;
+}
+.franchise-part-year {
+    font-size: 10px;
+    color: #94a3b8;
+}
+.search-universe-banner {
+    margin: 6px 0 12px 0;
+    padding: 12px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(14, 116, 144, 0.18), rgba(15, 23, 42, 0.92));
+    border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.library-franchises-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 10px;
+}
+.library-franchise-card {
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(20, 26, 42, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.library-franchise-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+}
+.library-franchise-name {
+    font-size: 14px;
+    font-weight: 800;
+    color: #ffffff;
+}
+.library-franchise-sub {
+    font-size: 11px;
+    color: #94a3b8;
+}
+.library-franchise-bar {
+    height: 4px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+}
+.library-franchise-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #0ea5e9, #10b981);
+}
+.library-franchise-parts {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 150px;
+    overflow-y: auto;
+}
+.library-franchise-part-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.04);
+    font-size: 11px;
+    color: #e2e8f0;
+    cursor: pointer;
+}
+.library-franchise-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
