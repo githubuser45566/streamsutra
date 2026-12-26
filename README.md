@@ -10,7 +10,7 @@
 [![Android](https://img.shields.io/badge/Android-5.0%2B%20(API%2021--34)-green.svg)](AndroidManifest.xml)
 [![Linux](https://img.shields.io/badge/Desktop-Linux%20Electron-blue.svg)](package.json)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20x64-lightgrey.svg)](libs/jni/arm64-v8a/)
-[![Version](https://img.shields.io/badge/Version-1.5.4-orange.svg)](AndroidManifest.xml)
+[![Version](https://img.shields.io/badge/Version-1.5.5-orange.svg)](AndroidManifest.xml)
 [![APK Size](https://img.shields.io/badge/APK%20Size-~20%20MB-success.svg)](#building-from-source)
 
 ---
@@ -57,8 +57,9 @@ It pairs either an Android native shell (**WebView + `HttpProxy` + 4 MiB chunked
 - **TheIntroDB v4 + LibVLC Chapters:** Fetches community timestamps from `https://api.theintrodb.org/v4/media` (`imdb_id` → `tvdb_id` → `tmdb_id` with HTTP `429` backoff and local caching) and reads embedded LibVLC chapters (`intro`/`credits`), surfacing manual **`Skip Recap` / `Skip Intro` / `Skip Preview`**, **`Up Next`**, and movie **`Next in Saga`** overlays (`#vodSkipIntroBtn`, `#vodNextEpisodeCard`) — never auto-advancing without user confirmation.
 - **Same-Source Episode Rollover:** `selectBestMatchingStream()` matches the next episode from the same `bingeGroup`, addon, CDN host, and quality profile while filtering out duplicate URLs and mismatched episode tags.
 
-### 🔄 4. In-App Instant OTA Updates & Live TV Ergonomics
-- **Dual Self-Updater:** `About & Updates` checks `assets/ota_manifest.json` on `main` to pull SHA-256 verified HTML/JS/CSS bundle updates in-app without reinstalling the APK (with boot-failure rollback protection), and uses Android `FileProvider` for full APK release upgrades when native changes ship.
+### 🔄 4. In-App Instant OTA Updates, Security Hardening & Live TV Ergonomics
+- **Dual Self-Updater:** `About & Updates` checks `assets/ota_manifest.json` on `main` to pull SHA-256 + byte-length verified HTML/JS/CSS bundle updates in-app without reinstalling the APK (with boot-failure rollback protection and GitHub-pinned update URLs/redirects), and uses Android `FileProvider` for full APK release upgrades when native changes ship.
+- **WebView Bridge & Network Hardening:** Gates `AndroidBridge` behind a per-session 256-bit `SecureRandom` closure token injected only in top-level `index.html`, sandboxes `#embedPlayerFrame` (`X-Frame-Options: DENY` / `Cross-Origin-Resource-Policy: same-origin` on app assets), validates cross-origin requests in `HttpProxyHelper` and `VodRangeProxy`, and tightens Desktop Electron local server/navigation boundaries (`main.js` / `desktop/http_fetcher.js`).
 - **BYOC Live IPTV:** Remote `.m3u`/`.m3u8`/`.m3u.gz` URLs, local storage `.m3u` files, Xtream Codes API, and compressed XMLTV EPG schedules with IndexedDB caching.
 - **Custom Fullscreen HUD:** Swipe surfing, fullscreen channel drawer, dynamic Category/Language/Quality/Country cascading filters, `0–9` keypad + D-Pad TV remote navigation, Quick-Flip recents, and Sleep Timer (`15m`–`120m`).
 - **Dual Multi-View Split Screen:** Simultaneous 2-channel live playback with 1-tap audio focus switching.
@@ -71,7 +72,8 @@ It pairs either an Android native shell (**WebView + `HttpProxy` + 4 MiB chunked
 ```text
 StreamSutra (org.streamsutra.app — Android API 21–34 arm64-v8a + Desktop Linux Electron)
 ├── Native Android Shell (src/org/streamsutra/app/)
-│   ├── MainActivity.java         # WebView, OTA bundle/FileProvider updater, LibVLC, PiP, HttpProxy
+│   ├── MainActivity.java         # Token-gated WebView bridge, OTA/APK updater, LibVLC, PiP, watchdog
+│   ├── HttpProxyHelper.java      # Origin-checked WebView HTTP & custom-header stream proxy
 │   ├── VodRangeProxy.java        # 4 MiB chunked VOD HTTP proxy + CDN redirect/range session handler
 │   └── EpgParser.java            # Streaming XMLTV parser for Android
 │
@@ -162,16 +164,16 @@ bash build_apk.sh
 
 GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main`:
 
-1. **JS Unit, Protocol & UI Regression Suite (34 tests):**
+1. **JS Unit, Protocol & UI Regression Suite (35 tests):**
    ```bash
    node tests/test_stremio_addons.js
    ```
-   Covers legal defaults, Stremio v3 normalization/CORS fallback, LibVLC routing/profiles/ANR threading invariants, `VodRangeProxy` + network HUD, M3U/XMLTV parsing, UI layout/PiP contracts, same-source matching, episode resume, Hotstar Detail UI, TheIntroDB v4 client behavior, OTA manifest integrity, and `FranchiseEngine` (with mocked HTTP responses).
-2. **Desktop Linux Bridge Suite (7 tests):**
+   Covers legal defaults, Stremio v3 normalization/CORS fallback, LibVLC routing/profiles/ANR threading invariants, `VodRangeProxy` + network HUD, M3U/XMLTV parsing, UI layout/PiP contracts, same-source matching, episode resume, Hotstar Detail UI, TheIntroDB v4 client behavior, OTA manifest integrity, `FranchiseEngine`, and Android WebView bridge/iframe/proxy security invariants (with mocked HTTP responses).
+2. **Desktop Linux Bridge Suite (8 tests):**
    ```bash
    node --test tests/test_desktop_bridge.js
    ```
-   Covers `http_fetcher.js` scheme/header/gzip guards, `epg_parser.js` gzip XMLTV offsets, `DesktopOtaManager` SHA-256 path/rollback checks, `AndroidBridge` parity, desktop top navigation, fixed-port persistence, and Live TV manual pause/log assertions.
+   Covers `http_fetcher.js` scheme/header/gzip guards, `epg_parser.js` gzip XMLTV offsets, `DesktopOtaManager` SHA-256 path/rollback checks, `AndroidBridge` parity, desktop top navigation, fixed-port persistence, Live TV manual pause/log assertions, and MKV/extensionless VLC handoff + PiP pause (`D8`).
 3. **4-Tier E2E Test Suite (207 tests across Tiers 1–4):**
    ```bash
    node tests/run_e2e_tests.js
