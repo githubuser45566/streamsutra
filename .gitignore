@@ -3,6 +3,8 @@ build/
 bin/
 gen/
 out/
+backup_stable/
+backup_pre_merge/
 *.apk
 *.aab
 *.dex

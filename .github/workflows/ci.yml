@@ -87,6 +87,9 @@ jobs:
       - name: Run unit & integration suite
         run: node tests/test_stremio_addons.js
 
+      - name: Run desktop bridge suite
+        run: node --test tests/test_desktop_bridge.js
+
       - name: Run 4-tier E2E suite
         run: node tests/run_e2e_tests.js
 

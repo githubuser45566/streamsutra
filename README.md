@@ -1,33 +1,33 @@
 # StreamSutra (स्ट्रीम सूत्रा)
 
-> **Open-Source Bring-Your-Own-Content (BYOC) Hybrid Media Player for Android (`arm64-v8a`)**
+> **Open-Source Bring-Your-Own-Content (BYOC) Hybrid Media Player for Android (`arm64-v8a`) & Desktop Linux (`Electron`)**
 >
-> *Hybrid LibVLC + Artplayer/HLS • Stremio v3 BYOC • Franchise Sagas • OTA Updates • PiP & Multi-View*
+> *Hybrid LibVLC + Artplayer/HLS • Stremio v3 BYOC • WebTorrent P2P (Desktop) • Franchise Sagas • OTA Updates • PiP & Multi-View*
 
 [![CI](https://github.com/githubuser45566/streamsutra/actions/workflows/ci.yml/badge.svg)](https://github.com/githubuser45566/streamsutra/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/Code%20License-MIT-blue.svg)](LICENSE)
 [![Third-Party Notices](https://img.shields.io/badge/Third--Party-LGPL--2.1%2B%20%7C%20Apache--2.0%20%7C%20MIT-informational.svg)](THIRD_PARTY_NOTICES.md)
 [![Android](https://img.shields.io/badge/Android-5.0%2B%20(API%2021--34)-green.svg)](AndroidManifest.xml)
-[![ABI](https://img.shields.io/badge/ABI-arm64--v8a-lightgrey.svg)](libs/jni/arm64-v8a/)
-[![Version](https://img.shields.io/badge/Version-1.5.3-orange.svg)](AndroidManifest.xml)
+[![Linux](https://img.shields.io/badge/Desktop-Linux%20Electron-blue.svg)](package.json)
+[![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20x64-lightgrey.svg)](libs/jni/arm64-v8a/)
+[![Version](https://img.shields.io/badge/Version-1.5.4-orange.svg)](AndroidManifest.xml)
 [![APK Size](https://img.shields.io/badge/APK%20Size-~20%20MB-success.svg)](#building-from-source)
 
 ---
 
 ## 📖 Overview
 
-**StreamSutra** is an ad-free, open-source Android media player built strictly around the **Bring-Your-Own-Content (BYOC)** model.
+**StreamSutra** is an ad-free, open-source multi-platform media player built strictly around the **Bring-Your-Own-Content (BYOC)** model for both **Android (`arm64-v8a`)** and **Desktop Linux (`Electron`)**.
 
-It pairs an Android native shell (**WebView + `HttpProxy` + 4 MiB chunked `VodRangeProxy` + embedded LibVLC `3.0.21 Vetinari`**) with an in-app HTML/CSS/JS player & discovery interface (**Artplayer `v5.2.5` + `hls.js v1.7.4` + Stremio Addon Protocol v3 client + `FranchiseEngine` + SHA-256 OTA web-bundle updater**) across **Live TV**, **Movies**, **TV Series**, and **My Library** to play your own Live IPTV playlists, Xtream Codes accounts, XMLTV guides, local `.m3u` files, and user-installed Stremio VOD addons.
+It pairs either an Android native shell (**WebView + `HttpProxy` + 4 MiB chunked `VodRangeProxy` + embedded LibVLC `3.0.21 Vetinari`**) or a Desktop Electron bridge (**`desktop/http_fetcher.js` + `desktop/epg_parser.js` + `desktop/ota_updater.js` + WebTorrent P2P + system VLC handoff**) with a shared HTML/CSS/JS player & discovery interface (**Artplayer `v5.2.5` + `hls.js v1.7.4` + Stremio Addon Protocol v3 client + `FranchiseEngine` + SHA-256 OTA web-bundle updater**) across **Live TV**, **Movies**, **TV Series**, and **My Library** to play your own Live IPTV playlists, Xtream Codes accounts, Stalker Portals, XMLTV guides, local `.m3u` files, and user-installed Stremio VOD addons.
 
 ---
 
-## 📱 Device Support, Requirements & Scope
+## 📱 Device & Platform Support, Requirements & Scope
 
-### Supported Devices
-- **OS:** Android `5.0` to Android `14` (`minSdkVersion 21`, `targetSdkVersion 34`)
-- **CPU Architecture (ABI):** **`arm64-v8a` only**. The bundled native libraries in [libs/jni/arm64-v8a/](libs/jni/arm64-v8a/) target 64-bit ARM devices; older 32-bit `armeabi-v7a` devices and `x86`/`x86_64` emulators without ARM64 translation are not supported by this APK.
-- **Hardware / Input:** Touch phones/tablets and Android TV / remote D-Pad (`0–9` numpad zapping supported).
+### Supported Platforms
+- **Android:** Android `5.0` to Android `14` (`minSdkVersion 21`, `targetSdkVersion 34`), **`arm64-v8a` only** ([libs/jni/arm64-v8a/](libs/jni/arm64-v8a/)). Touch phones/tablets and Android TV / remote D-Pad (`0–9` numpad zapping supported).
+- **Desktop Linux (Electron):** Any modern x86_64/arm64 Linux distribution with Node.js `>= 18` (Debian/Ubuntu/Fedora/Arch) and optional system **VLC** (`vlc` on PATH) for MKV/AVI/custom-header streams. Runs the exact same shared `assets/` frontend with top-bar navigation, keyboard shortcuts, fixed local port `127.0.0.1:47821` persistence, SHA-256 OTA updates, and built-in **WebTorrent (`⚡ Stream P2P`)**.
 
 ### Built-In vs. User-Provided (BYOC) Features
 | Capability | Out-of-the-Box (Built-In) | User-Provided / External Setup Required |
@@ -69,29 +69,60 @@ It pairs an Android native shell (**WebView + `HttpProxy` + 4 MiB chunked `VodRa
 ## 🛠 Architecture & Tech Stack
 
 ```text
-StreamSutra (org.streamsutra.app — API 21–34, arm64-v8a)
+StreamSutra (org.streamsutra.app — Android API 21–34 arm64-v8a + Desktop Linux Electron)
 ├── Native Android Shell (src/org/streamsutra/app/)
-│   ├── MainActivity.java     # ~3,461 LOC: WebView, OTA bundle/FileProvider updater, LibVLC, PiP, HttpProxy
-│   └── VodRangeProxy.java    # ~525 LOC: 4 MiB chunked VOD HTTP proxy + CDN redirect/range session handler
+│   ├── MainActivity.java         # WebView, OTA bundle/FileProvider updater, LibVLC, PiP, HttpProxy
+│   ├── VodRangeProxy.java        # 4 MiB chunked VOD HTTP proxy + CDN redirect/range session handler
+│   └── EpgParser.java            # Streaming XMLTV parser for Android
 │
-└── Web Application Layer (assets/)
-    ├── index.html            # SPA (Live TV / Movies / TV Series / My Library), HUD, modals, overlays
-    ├── styles/app.css        # Responsive mobile/landscape theme, Discovery/Detail/Franchise UI styles
-    ├── stremio_addons.js     # Stremio v3 client, same-source matcher, TheIntroDB v4 client
-    ├── discovery_engine.js   # Filtering, sorting, BYOC/TMDb rail & grid orchestration
-    ├── franchise_engine.js   # Cross-format Universe resolution, progress tracking & custom saga CRUD
-    ├── sources_engine.js     # Stream resolution aggregator
-    ├── tmdb_engine.js        # Optional user-key TMDb v3 client & collection fetcher
-    ├── ota_manifest.json     # SHA-256 web-bundle manifest (generated by scripts/generate_ota_manifest.js)
-    ├── artplayer.js          # Artplayer v5.2.5 (MIT)
-    ├── hls.min.js            # hls.js v1.7.4 (Apache-2.0)
-    ├── webtor_sdk.js         # Webtor Embed SDK v0.2.19 (MIT)
-    └── epg_data.js / playlist.m3u / hrtfs/
+├── Desktop Linux Shell (Electron)
+│   ├── main.js                   # Fixed-port static server (:47821), IPC, VLC spawner, PiP, wake lock
+│   ├── preload.js                # StreamSutra AndroidBridge emulator & keyboard shortcuts
+│   ├── streamsutra.sh / .desktop # Portable Linux launcher script & XDG desktop entry
+│   └── desktop/
+│       ├── http_fetcher.js       # CORS-free HTTP/HTTPS fetcher (gzip/deflate/br, redirects, headers)
+│       ├── epg_parser.js         # Streaming XMLTV (.xml / .xml.gz) parser matching Android
+│       ├── ota_updater.js        # SHA-256 Desktop OTA web-bundle manager with boot rollback
+│       └── torrent_streamer.js   # WebTorrent sequential HTTP streamer for magnet playback
+│
+└── Shared Web Application Layer (assets/)
+    ├── index.html                # SPA (Live TV / Movies / TV Series / My Library), HUD, modals
+    ├── styles/app.css            # Responsive mobile/desktop-landscape theme & Franchise UI
+    ├── stremio_addons.js         # Stremio v3 client, same-source matcher, TheIntroDB v4 client
+    ├── discovery_engine.js       # Filtering, sorting, BYOC/TMDb rail & grid orchestration
+    ├── franchise_engine.js       # Cross-format Universe resolution & custom saga CRUD
+    ├── sources_engine.js         # Stream resolution aggregator
+    ├── tmdb_engine.js            # Optional user-key TMDb v3 client & collection fetcher
+    ├── ota_manifest.json         # SHA-256 web-bundle manifest (scripts/generate_ota_manifest.js)
+    ├── artplayer.js              # Artplayer v5.2.5 (MIT)
+    ├── hls.min.js                # hls.js v1.7.4 (Apache-2.0)
+    ├── webtor_sdk.js             # Webtor Embed SDK v0.2.19 (MIT)
+    └── epg_data.js / playlist.m3u / icon.png / hrtfs/
 ```
 
 ---
 
-## 🚀 Building from Source
+## 🖥️ Running on Desktop Linux
+
+### Prerequisites
+- **Node.js `>= 18`** & `npm`
+- **VLC** (`vlc` on `PATH`, optional) — recommended for `.mkv`/`.avi` and streams requiring custom HTTP headers (`--http-user-agent`, `--http-referrer`)
+
+### Install & Launch
+```bash
+git clone https://github.com/githubuser45566/streamsutra.git
+cd streamsutra
+npm install
+npm start        # or ./streamsutra.sh
+```
+
+- **Desktop Navigation & Shortcuts:** Top-bar segmented tabs (`📺 Live TV`, `🎬 Movies`, `🍿 TV Series`, `📁 My Library`), plus keyboard controls: `F`/`F11` (Fullscreen), `Esc` (Exit/Close), `Space` (Play/Pause), `M` (Mute), `P` (PiP mini-player), `V` (Open in VLC), `↑`/`↓` (Volume).
+- **WebTorrent P2P & Persistent Origin:** Embeds a local HTTP server on `http://127.0.0.1:47821` so addons, playlists, and history persist across restarts, and adds **`⚡ Stream P2P`** on torrent results (in-app playback for `.mp4`/`.webm`, VLC streaming for `.mkv`/`.avi`).
+- **Instant Desktop OTA:** Checks `assets/ota_manifest.json` and installs SHA-256 verified web updates cleanly into Electron `userData` with boot-failure rollback.
+
+---
+
+## 🚀 Building from Source (Android APK)
 
 StreamSutra uses a **headless shell build (`build_apk.sh`)** with **no Gradle wrapper**, supporting **Termux (on Android)** as well as **Linux / macOS** workstations with Android SDK build-tools.
 
@@ -136,11 +167,16 @@ GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs au
    node tests/test_stremio_addons.js
    ```
    Covers legal defaults, Stremio v3 normalization/CORS fallback, LibVLC routing/profiles/ANR threading invariants, `VodRangeProxy` + network HUD, M3U/XMLTV parsing, UI layout/PiP contracts, same-source matching, episode resume, Hotstar Detail UI, TheIntroDB v4 client behavior, OTA manifest integrity, and `FranchiseEngine` (with mocked HTTP responses).
-2. **4-Tier E2E Test Suite (207 tests across Tiers 1–4):**
+2. **Desktop Linux Bridge Suite (7 tests):**
+   ```bash
+   node --test tests/test_desktop_bridge.js
+   ```
+   Covers `http_fetcher.js` scheme/header/gzip guards, `epg_parser.js` gzip XMLTV offsets, `DesktopOtaManager` SHA-256 path/rollback checks, `AndroidBridge` parity, desktop top navigation, fixed-port persistence, and Live TV manual pause/log assertions.
+3. **4-Tier E2E Test Suite (207 tests across Tiers 1–4):**
    ```bash
    node tests/run_e2e_tests.js
    ```
-3. **Headless Android APK Build Check (CI pinned `build-tools;34.0.0`):**
+4. **Headless Android APK Build Check (CI pinned `build-tools;34.0.0`):**
    Validates `bash -n build_apk.sh`, compiles Java + `d8` dex + `libvlc` native packaging cleanly into a debug-signed APK, and verifies alignment and v1/v2/v3 signatures.
 
 > [!NOTE]
@@ -162,4 +198,6 @@ GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs au
 ## 🐞 Diagnostic Logs
 
 - **In-App Terminal:** Open `📋 Logs` in the top navigation bar to filter (`ERROR`, `LibVLC`, `Bridge`, `TheIntroDB`) and copy traces.
-- **Log File on Device:** `/sdcard/Download/streamsutra_debug.log` (mirrored natively by `MainActivity.java`).
+- **Log File on Device:**
+  - **Android:** `/sdcard/Download/streamsutra_debug.log` (mirrored natively by `MainActivity.java`).
+  - **Desktop Linux:** `./streamsutra_debug.log` in the app root directory.

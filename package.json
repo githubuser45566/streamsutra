@@ -1,0 +1,29 @@
+{
+  "name": "streamsutra",
+  "version": "1.5.4",
+  "description": "StreamSutra — Multi-Platform BYOC Hybrid Media Player (Android & Desktop Linux)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/test_stremio_addons.js",
+    "test:desktop": "node --test tests/test_desktop_bridge.js",
+    "test:e2e": "node tests/run_e2e_tests.js",
+    "ota:manifest": "node scripts/generate_ota_manifest.js",
+    "apk:build": "bash build_apk.sh"
+  },
+  "keywords": [
+    "streamsutra",
+    "byoc",
+    "iptv",
+    "stremio",
+    "libvlc",
+    "electron",
+    "webtorrent"
+  ],
+  "author": "githubuser45566",
+  "license": "MIT",
+  "dependencies": {
+    "electron": "^45.2.3",
+    "webtorrent": "^3.0.21"
+  }
+}

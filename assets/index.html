@@ -62,6 +62,24 @@
             <span class="ott-badge-live">STREAM SUTRA</span>
             <button class="ott-source-indicator" id="topSourceBadge" title="Tap to change playlist / source">📡 Starter Catalog ▾</button>
         </div>
+        <nav class="ott-top-nav" id="topNav" aria-label="Main sections">
+            <button class="nav-tab ott-top-nav-tab active" data-tab="paneLive" id="topTabLive" type="button">
+                <span class="nav-icon">📺</span>
+                <span class="nav-label">Live TV</span>
+            </button>
+            <button class="nav-tab ott-top-nav-tab" data-tab="paneMovies" id="topTabMovies" type="button">
+                <span class="nav-icon">🎬</span>
+                <span class="nav-label">Movies</span>
+            </button>
+            <button class="nav-tab ott-top-nav-tab" data-tab="paneSeries" id="topTabSeries" type="button">
+                <span class="nav-icon">🍿</span>
+                <span class="nav-label">TV Series</span>
+            </button>
+            <button class="nav-tab ott-top-nav-tab" data-tab="paneLibrary" id="topTabLibrary" type="button">
+                <span class="nav-icon">📁</span>
+                <span class="nav-label">My Library</span>
+            </button>
+        </nav>
         <div class="ott-top-right">
             <div class="ott-search-box">
                 <svg class="search-icon" viewBox="0 0 24 24" width="13" height="13" fill="currentColor">
@@ -81,7 +99,7 @@
                     <div class="top-menu-divider"></div>
                     <button id="openLogBtn" class="top-menu-item"><span>📋 Diagnostic Logs</span></button>
                     <button id="openFeedbackMenuBtn" class="top-menu-item"><span>🐞 Report Bug / Feedback</span></button>
-                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.3</span></button>
+                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.4</span></button>
                 </div>
             </div>
         </div>
@@ -816,7 +834,7 @@
             <div class="modal-header">
                 <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
                     <span>✨ About StreamSutra</span>
-                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.3</span>
+                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.4</span>
                 </div>
                 <button class="modal-close-btn" id="closeChangelogBtn">✕</button>
             </div>
@@ -838,11 +856,23 @@
                     </ul>
                 </div>
 
-                <!-- StreamSutra v1.5.3 Entry -->
+                <!-- StreamSutra v1.5.4 Entry -->
                 <div class="changelog-card active">
                     <div class="changelog-header">
-                        <span class="changelog-ver">StreamSutra v1.5.3</span>
+                        <span class="changelog-ver">StreamSutra v1.5.4</span>
                         <span class="changelog-tag tag-latest">LATEST UPDATE</span>
+                        <span class="changelog-date">Dec 2026</span>
+                    </div>
+                    <ul class="changelog-list">
+                        <li><strong>Multi-Platform Desktop Linux Support:</strong> Unified Electron runtime with full <code>AndroidBridge</code> parity, WebTorrent P2P streaming, fixed-port persistent storage, SHA-256 Desktop OTA updater, and desktop/landscape top header tabs.</li>
+                        <li><strong>Live TV Pause &amp; Diagnostics Fix:</strong> Preserves manual pause state during HLS <code>FRAG_BUFFERED</code> updates, fixes Linux dropdown contrast, and logs Live TV channel/player state transitions to diagnostics.</li>
+                    </ul>
+                </div>
+
+                <!-- StreamSutra v1.5.3 Entry -->
+                <div class="changelog-card">
+                    <div class="changelog-header">
+                        <span class="changelog-ver">StreamSutra v1.5.3</span>
                         <span class="changelog-date">Dec 2026</span>
                     </div>
                     <ul class="changelog-list">
@@ -937,7 +967,7 @@
                         <li><strong>IndexedDB Caching:</strong> Instant startup with browser-cached playlist and EPG metadata.</li>
                     </ul>
                 </div>
-                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.3</div>
+                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.4</div>
                 <div style="margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px;">
                     <button id="checkUpdateAboutBtn" class="btn-primary" style="width: 100%; padding: 11px; background: rgba(0, 210, 255, 0.14); border: 1px solid rgba(0, 210, 255, 0.4); color: #38bdf8; border-radius: 8px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;" onclick="closeChangelogModal(); checkForAppUpdate(true);">
                         <span>⚡</span>
@@ -2208,8 +2238,8 @@
         let hls = null;
 
         // Initialize App with robust error shielding
-        const APP_VERSION = '1.5.3';
-        const WEB_BUILD = 6;
+        const APP_VERSION = '1.5.4';
+        const WEB_BUILD = 10;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
         const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
         let __manualUpdateCheckInFlight = false;
@@ -2217,7 +2247,7 @@
         function getEffectiveAppMeta() {
             const fallback = {
                 versionName: APP_VERSION,
-                versionCode: 9,
+                versionCode: 10,
                 webVersion: APP_VERSION,
                 webBuild: WEB_BUILD,
                 otaActive: false
@@ -2231,6 +2261,11 @@
             return fallback;
         }
 
+        function isDesktopApp() {
+            const meta = getEffectiveAppMeta();
+            return Boolean(meta && (meta.isDesktop || meta.platform === 'linux-electron'));
+        }
+
         function syncAboutVersionUi() {
             const meta = getEffectiveAppMeta();
             const label = meta.otaActive ? `v${meta.webVersion} OTA` : `v${meta.webVersion}`;
@@ -2238,12 +2273,13 @@
             const modalBadge = document.getElementById('aboutModalVersionBadge');
             const summary = document.getElementById('otaStatusSummary');
             const rollbackBtn = document.getElementById('rollbackOtaBtn');
+            const platformLabel = isDesktopApp() ? 'Desktop Linux' : `native v${meta.versionName} (build ${meta.versionCode})`;
             if (menuBadge) menuBadge.textContent = label;
             if (modalBadge) modalBadge.textContent = label;
             if (summary) {
                 summary.textContent = meta.otaActive
-                    ? `Active Instant OTA: v${meta.webVersion} (web build ${meta.webBuild}) on native v${meta.versionName} (build ${meta.versionCode})`
-                    : `Built-in bundle: v${meta.webVersion} (web build ${meta.webBuild}, native build ${meta.versionCode})`;
+                    ? `Active Instant OTA: v${meta.webVersion} (web build ${meta.webBuild}) on ${platformLabel}`
+                    : `Built-in bundle: v${meta.webVersion} (web build ${meta.webBuild}, ${platformLabel})`;
             }
             if (rollbackBtn) rollbackBtn.style.display = meta.otaActive ? 'flex' : 'none';
         }
@@ -2294,21 +2330,24 @@
             if (!banner || !textEl) return;
 
             const meta = getEffectiveAppMeta();
-            textEl.textContent = `🚀 StreamSutra ${latestTag} APK available (Current: v${meta.versionName})`;
+            const desktopMode = isDesktopApp();
+            textEl.textContent = desktopMode
+                ? `🚀 StreamSutra ${latestTag} available (Current: v${meta.versionName})`
+                : `🚀 StreamSutra ${latestTag} APK available (Current: v${meta.versionName})`;
             banner.classList.add('show');
 
             if (dlBtn) {
-                dlBtn.textContent = '⬇ Install APK';
+                dlBtn.textContent = desktopMode ? '⬇ View Release' : '⬇ Install APK';
                 dlBtn.disabled = false;
                 dlBtn.onclick = () => {
-                    if (window.AndroidBridge && typeof window.AndroidBridge.downloadAndInstallApk === 'function' && /\.apk(\?|$)/i.test(downloadUrl)) {
+                    if (!desktopMode && window.AndroidBridge && typeof window.AndroidBridge.downloadAndInstallApk === 'function' && /\.apk(\?|$)/i.test(downloadUrl)) {
                         dlBtn.disabled = true;
                         dlBtn.textContent = '⏳ Downloading...';
                         window.AndroidBridge.downloadAndInstallApk(downloadUrl);
                     } else if (window.AndroidBridge && window.AndroidBridge.openUrl) {
-                        window.AndroidBridge.openUrl(downloadUrl);
+                        window.AndroidBridge.openUrl(desktopMode ? 'https://github.com/githubuser45566/streamsutra/releases/latest' : downloadUrl);
                     } else {
-                        window.open(downloadUrl, '_blank');
+                        window.open(desktopMode ? 'https://github.com/githubuser45566/streamsutra/releases/latest' : downloadUrl, '_blank');
                     }
                 };
             }
@@ -2453,6 +2492,37 @@
             }
             syncAboutVersionUi();
             setTimeout(() => { checkForAppUpdate(false); }, 3500);
+
+            // Desktop Electron ContextBridge Event Hooks
+            if (window.AndroidBridge && typeof window.AndroidBridge.onPiPChanged === 'function') {
+                try {
+                    window.AndroidBridge.onPiPChanged((inPip) => {
+                        if (typeof window.onPiPChanged === 'function') window.onPiPChanged(inPip);
+                    });
+                } catch (e) {}
+            }
+            document.addEventListener('streamsutra:toast', (e) => {
+                if (e && e.detail && typeof showAspectToast === 'function') showAspectToast(e.detail);
+            });
+            document.addEventListener('streamsutra:exit-fullscreen', () => {
+                if (typeof exitFullscreenUI === 'function') exitFullscreenUI(true);
+            });
+            document.addEventListener('streamsutra:close-stream', () => {
+                if (typeof closeActiveStreamPlayer === 'function') closeActiveStreamPlayer(true);
+            });
+            document.addEventListener('streamsutra:trigger-pip', () => {
+                if (typeof triggerPiP === 'function') triggerPiP();
+            });
+            document.addEventListener('streamsutra:open-vlc', () => {
+                const u = (typeof activeStreamSession !== 'undefined' && activeStreamSession && (currentRawPlayUrl || currentPlayUrl))
+                    ? (currentRawPlayUrl || currentPlayUrl)
+                    : (currentChannel ? currentChannel.url : '');
+                const t = (typeof activeStreamSession !== 'undefined' && activeStreamSession && activeStreamSession.displayTitle)
+                    || (currentChannel ? currentChannel.title : 'Stream');
+                if (u && window.AndroidBridge && window.AndroidBridge.openInVlc) {
+                    window.AndroidBridge.openInVlc(u, t);
+                }
+            });
 
             try {
                 setupEvents();
@@ -3197,9 +3267,12 @@
                 activeStreamAbortController = null;
             }
             const vidForTimer = (art && art.video) ? art.video : video;
-            if (vidForTimer && vidForTimer.__activeStreamCtx && vidForTimer.__activeStreamCtx.stallHandoverTimer) {
-                clearTimeout(vidForTimer.__activeStreamCtx.stallHandoverTimer);
-                vidForTimer.__activeStreamCtx.stallHandoverTimer = null;
+            if (vidForTimer && vidForTimer.__activeStreamCtx) {
+                if (vidForTimer.__activeStreamCtx.stallHandoverTimer) {
+                    clearTimeout(vidForTimer.__activeStreamCtx.stallHandoverTimer);
+                    vidForTimer.__activeStreamCtx.stallHandoverTimer = null;
+                }
+                vidForTimer.__activeStreamCtx = null;
             }
             if (hls) {
                 try { hls.stopLoad(); } catch (e) {}
@@ -3299,11 +3372,13 @@
                 if (!channel && artPendingSeek > 2) {
                     hlsConfig.startPosition = artPendingSeek;
                 }
+                if (artInst) artInst.isPauseManual = false;
                 hls = new Hls(hlsConfig);
                 const ctx = {
                     streamUrl,
                     channel,
                     artInst,
+                    userPaused: false,
                     consecutiveFatalErrors: 0,
                     stallHandoverTimer: null
                 };
@@ -3354,6 +3429,23 @@
                         if (activeCtx && activeCtx.clearStallHandoverTimer) activeCtx.clearStallHandoverTimer();
                         webViewLastPtsWallMs = Date.now();
                         webViewLastPtsTime = Number(vid.currentTime || 0);
+                    });
+                    vid.addEventListener('pause', () => {
+                        const activeCtx = vid.__activeStreamCtx;
+                        if (!document.body.classList.contains('is-pip') && !vid.ended) {
+                            if (activeCtx) {
+                                activeCtx.userPaused = true;
+                                if (activeCtx.clearStallHandoverTimer) activeCtx.clearStallHandoverTimer();
+                                if (activeCtx.artInst) activeCtx.artInst.isPauseManual = true;
+                            }
+                        }
+                    });
+                    vid.addEventListener('play', () => {
+                        const activeCtx = vid.__activeStreamCtx;
+                        if (activeCtx) {
+                            activeCtx.userPaused = false;
+                            if (activeCtx.artInst) activeCtx.artInst.isPauseManual = false;
+                        }
                     });
                     vid.addEventListener('timeupdate', () => {
                         const activeCtx = vid.__activeStreamCtx;
@@ -3421,7 +3513,7 @@
                     if (!channel && artPendingSeek > 2 && vid && isFinite(vid.currentTime) && vid.currentTime >= artPendingSeek - 5) {
                         artPendingSeek = 0;
                     }
-                    if (vid && vid.paused && (!artInst || !artInst.isPauseManual)) {
+                    if (vid && vid.paused && !ctx.userPaused && (!artInst || !artInst.isPauseManual)) {
                         vid.play().catch(() => {});
                     }
                     if (vid && !vid.paused && vid.readyState >= 2) {
@@ -3566,6 +3658,7 @@
             if (typeof pendingZapChannel !== 'undefined') pendingZapChannel = null;
             if (typeof pendingZapIndex !== 'undefined') pendingZapIndex = -1;
             teardownActiveStreamSync();
+            console.info(`[LiveTV] Selecting channel: ${channel.title} (${channel.url || ''})`);
             if (typeof resetVodSkipOverlays === 'function') resetVodSkipOverlays();
             currentChannel = channel;
             addRecentChannel(channel);
@@ -4948,6 +5041,7 @@
                         }
                     });
                     art.on('video:playing', () => {
+                        console.info('[Player] Video event: playing');
                         hideOverlay();
                         art.loading.show = false;
                         updatePlayPauseUI(false);
@@ -4956,7 +5050,11 @@
                         }
                         if (typeof syncHudZeroOverdrawWithArt === 'function') syncHudZeroOverdrawWithArt();
                     });
+                    art.on('video:waiting', () => {
+                        console.info('[Player] Video event: waiting (buffering)');
+                    });
                     art.on('video:canplay', () => {
+                        console.info('[Player] Video event: canplay');
                         if (!window.__vlcNativeState.active && artPendingSeek > 0 && video && video.readyState >= 1) {
                             try { video.currentTime = artPendingSeek; } catch (e) {}
                             artPendingSeek = 0;
@@ -4988,6 +5086,12 @@
                         }
                     });
                     art.on('video:pause', () => {
+                        const manualPause = !document.body.classList.contains('is-pip') && (!video || !video.ended);
+                        if (manualPause) {
+                            art.isPauseManual = true;
+                            if (video && video.__activeStreamCtx) video.__activeStreamCtx.userPaused = true;
+                        }
+                        console.info('[Player] Video event: pause');
                         updatePlayPauseUI(true);
                         if (typeof window.flushVodWatchProgress === 'function') window.flushVodWatchProgress();
                         if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
@@ -5007,6 +5111,9 @@
                         if (typeof handleVodVideoEnded === 'function') handleVodVideoEnded();
                     });
                     art.on('video:play', () => {
+                        art.isPauseManual = false;
+                        if (video && video.__activeStreamCtx) video.__activeStreamCtx.userPaused = false;
+                        console.info('[Player] Video event: play');
                         updatePlayPauseUI(false);
                         if (window.AndroidBridge && typeof window.AndroidBridge.setPlaybackKeepScreenOn === 'function') {
                             window.AndroidBridge.setPlaybackKeepScreenOn(true);
@@ -5016,6 +5123,8 @@
                         attachArtHudOverdrawObserver(art);
                     }
                     art.on('video:error', () => {
+                        const errDetail = video && video.error ? `: ${video.error.code} ${video.error.message || ''}` : '';
+                        console.warn(`[Player] Video error${errDetail}`);
                         if (!window.__vlcNativeState.active && activeStreamSession && currentPlayUrl) {
                             showOverlay(`⚠️ Format unsupported in WebView — Tap "Open in VLC" to play smoothly`, true);
                         }
@@ -6014,14 +6123,16 @@
 
             const subject = `StreamSutra Bug Report: [${cat}] ${ch}`;
             const appVerLabel = (typeof APP_VERSION !== 'undefined' && APP_VERSION) ? APP_VERSION : '1.5.0';
-            const body = `Channel/Stream: ${ch}\nIssue: ${cat}\nDetails: ${desc}\nApp: StreamSutra v${appVerLabel} (Android)\nLogs: /sdcard/Download/streamsutra_debug.log\nTime: ${new Date().toLocaleString()}`;
+            const osLabel = isDesktopApp() ? 'Linux Desktop' : 'Android';
+            const logLoc = isDesktopApp() ? 'streamsutra_debug.log' : '/sdcard/Download/streamsutra_debug.log';
+            const body = `Channel/Stream: ${ch}\nIssue: ${cat}\nDetails: ${desc}\nApp: StreamSutra v${appVerLabel} (${osLabel})\nLogs: ${logLoc}\nTime: ${new Date().toLocaleString()}`;
 
             if (window.AndroidBridge && window.AndroidBridge.openEmail) {
                 window.AndroidBridge.openEmail(subject, body);
             } else if (window.AndroidBridge && window.AndroidBridge.showToast) {
-                window.AndroidBridge.showToast('Report saved! You can attach /sdcard/Download/streamsutra_debug.log.');
+                window.AndroidBridge.showToast(`Report saved! You can attach ${logLoc}.`);
             } else {
-                alert('Feedback submitted. Diagnostic logs are available at /sdcard/Download/streamsutra_debug.log');
+                alert(`Feedback submitted. Diagnostic logs are available at ${logLoc}`);
             }
 
             feedbackModal.classList.remove('active');
@@ -6220,6 +6331,136 @@
                         alert('Error loading IPTV URL: ' + err.message);
                     }
                 });
+            }
+
+            // Optional Desktop Local Companion (jiotv_go binary, strictly BYOC when user-installed)
+            const jioBox = document.getElementById('desktopJioCompanionBox');
+            if (jioBox && window.AndroidBridge && typeof window.AndroidBridge.jioTvStatus === 'function') {
+                const jioStatusEl = document.getElementById('desktopJioStatusPill');
+                const jioToggleBtn = document.getElementById('btnDesktopJioToggle');
+                const jioLoadBtn = document.getElementById('btnDesktopJioLoad');
+                const jioOtpPanel = document.getElementById('desktopJioOtpPanel');
+                const jioLoginBtn = document.getElementById('btnDesktopJioLogin');
+                const jioSendOtpBtn = document.getElementById('btnDesktopJioSendOtp');
+                const jioVerifyOtpBtn = document.getElementById('btnDesktopJioVerifyOtp');
+                const jioPhoneIn = document.getElementById('desktopJioPhone');
+                const jioOtpIn = document.getElementById('desktopJioOtp');
+                let jioOnline = false;
+
+                const syncDesktopJioUi = async () => {
+                    try {
+                        const st = await window.AndroidBridge.jioTvStatus();
+                        if (!st || !st.hasBinary) {
+                            jioBox.style.display = 'none';
+                            return;
+                        }
+                        jioBox.style.display = 'block';
+                        jioOnline = Boolean(st.running);
+                        if (jioStatusEl) {
+                            jioStatusEl.textContent = jioOnline ? 'Online :5001' : 'Offline';
+                            jioStatusEl.style.color = jioOnline ? '#4ade80' : '#94a3b8';
+                        }
+                        if (jioToggleBtn) {
+                            jioToggleBtn.textContent = jioOnline ? '⏹ Stop' : '▶ Start';
+                        }
+                        if (jioLoadBtn) jioLoadBtn.disabled = !jioOnline;
+                    } catch (e) {}
+                };
+
+                syncDesktopJioUi();
+                if (typeof window.AndroidBridge.onJioTvStateChanged === 'function') {
+                    window.AndroidBridge.onJioTvStateChanged(() => syncDesktopJioUi());
+                }
+
+                if (jioToggleBtn) {
+                    jioToggleBtn.addEventListener('click', async () => {
+                        jioToggleBtn.disabled = true;
+                        try {
+                            if (jioOnline) {
+                                await window.AndroidBridge.jioTvStop();
+                            } else {
+                                showAspectToast('Starting local jiotv_go daemon...');
+                                const res = await window.AndroidBridge.jioTvStart();
+                                if (res && !res.success) showAspectToast(res.error || 'Failed to start jiotv_go');
+                            }
+                            await syncDesktopJioUi();
+                        } finally {
+                            jioToggleBtn.disabled = false;
+                        }
+                    });
+                }
+
+                if (jioLoginBtn && jioOtpPanel) {
+                    jioLoginBtn.addEventListener('click', () => {
+                        const visible = jioOtpPanel.style.display !== 'none';
+                        jioOtpPanel.style.display = visible ? 'none' : 'flex';
+                    });
+                }
+
+                if (jioSendOtpBtn && jioPhoneIn) {
+                    jioSendOtpBtn.addEventListener('click', async () => {
+                        const num = (jioPhoneIn.value || '').replace(/\D/g, '').slice(-10);
+                        if (num.length !== 10) return showAspectToast('Enter valid 10-digit number');
+                        jioSendOtpBtn.disabled = true;
+                        try {
+                            const r = await window.AndroidBridge.jioTvSendOtp(num);
+                            showAspectToast(r && r.success ? '✔ OTP sent! Enter code below.' : ((r && r.error) || 'Failed to send OTP'));
+                        } finally {
+                            jioSendOtpBtn.disabled = false;
+                        }
+                    });
+                }
+
+                if (jioVerifyOtpBtn && jioPhoneIn && jioOtpIn) {
+                    jioVerifyOtpBtn.addEventListener('click', async () => {
+                        const num = (jioPhoneIn.value || '').replace(/\D/g, '').slice(-10);
+                        const otp = (jioOtpIn.value || '').replace(/\D/g, '');
+                        if (num.length !== 10 || otp.length < 4) return showAspectToast('Enter mobile & OTP');
+                        jioVerifyOtpBtn.disabled = true;
+                        try {
+                            const r = await window.AndroidBridge.jioTvVerifyOtp(num, otp);
+                            if (r && r.success) {
+                                showAspectToast('✔ Logged in to JioTV Go!');
+                                if (jioOtpPanel) jioOtpPanel.style.display = 'none';
+                            } else {
+                                showAspectToast((r && r.error) || 'Invalid/expired OTP');
+                            }
+                        } finally {
+                            jioVerifyOtpBtn.disabled = false;
+                        }
+                    });
+                }
+
+                if (jioLoadBtn) {
+                    jioLoadBtn.addEventListener('click', async () => {
+                        showOverlay('Syncing local JioTV Go playlist...');
+                        try {
+                            const res = await window.AndroidBridge.jioTvFetchPlaylist('q=high&c=split');
+                            if (!res || !res.success || !res.m3u) {
+                                throw new Error((res && res.error) || 'Empty playlist from 127.0.0.1:5001');
+                            }
+                            // Rewrite MPD links to local HLS (.m3u8) so Artplayer + hls.js plays directly in-app
+                            const hlsM3u = res.m3u.replace(/http:\/\/127\.0\.0\.1:5001\/live\/mpd\/(\d+)(?:\?[^\r\n]*)?/gi, 'http://127.0.0.1:5001/live/$1.m3u8');
+                            const parsed = parseM3U(hlsM3u);
+                            if (!parsed || parsed.length === 0) throw new Error('No channels parsed from JioTV Go');
+                            localStorage.setItem('custom_m3u_url', 'http://127.0.0.1:5001/channels?type=m3u&q=high&c=split');
+                            localStorage.setItem('active_playlist_source', 'url');
+                            await PlaylistCacheDB.saveKv('custom_m3u_text', hlsM3u);
+                            await PlaylistCacheDB.saveKv('custom_m3u_fetched_at', Date.now());
+                            hideOverlay();
+                            modal.classList.remove('active');
+                            await loadPlaylist(false);
+                            renderCategoryRail();
+                            renderChannels();
+                            renderFsDrawer();
+                            if (allChannels.length > 0) playChannel(allChannels[0]);
+                            showAspectToast(`✔ Synced ${allChannels.length} channels from local JioTV Go!`);
+                        } catch (err) {
+                            hideOverlay();
+                            alert('JioTV Go Sync Error: ' + err.message);
+                        }
+                    });
+                }
             }
 
             // Load from Local File (Native HTML label activation)
@@ -9780,6 +10021,8 @@
             }
 
             const torrServeConfigured = Boolean(window.StremioAddons && window.StremioAddons.getTorrServeUrl());
+            const desktopWebTorrentReady = Boolean(window.AndroidBridge && typeof window.AndroidBridge.streamTorrent === 'function');
+            const torrentClientLabel = isDesktopApp() ? 'Open Torrent App' : 'Stream in Flud';
 
             list.innerHTML = filtered.slice(0, 50).map((t, idx) => `
                 <div class="torrent-card">
@@ -9794,9 +10037,10 @@
                     </div>
                     <div class="torrent-actions">
                         ${torrServeConfigured ? `<button class="btn-t-torrserve" data-idx="${idx}" style="background:#007aff;color:#fff;border:none;border-radius:6px;padding:7px 10px;font-size:12px;font-weight:700;cursor:pointer;">🚀 TorrServe</button>` : ''}
-                        <button class="btn-t-flud" data-idx="${idx}" title="Download or Stream in Flud">
-                            <span>⚡</span>
-                            <span>Stream in Flud</span>
+                        ${desktopWebTorrentReady ? `<button class="btn-t-webtorrent" data-idx="${idx}" style="background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#fff;border:none;border-radius:6px;padding:7px 10px;font-size:12px;font-weight:700;cursor:pointer;" title="Stream directly via built-in WebTorrent engine">⚡ Stream P2P</button>` : ''}
+                        <button class="btn-t-flud" data-idx="${idx}" title="Download or Stream in external torrent client">
+                            <span>🧲</span>
+                            <span>${torrentClientLabel}</span>
                         </button>
                         <button class="btn-t-vlc" data-idx="${idx}" title="Play in VLC Media Player">
                             <span>🎬</span>
@@ -9812,6 +10056,47 @@
                     </div>
                 </div>
             `).join('');
+
+            list.querySelectorAll('.btn-t-webtorrent').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    const t = filtered[idx];
+                    if (!t || !window.AndroidBridge || typeof window.AndroidBridge.streamTorrent !== 'function') return;
+                    const origText = btn.textContent;
+                    btn.disabled = true;
+                    btn.textContent = '⏳ Buffering...';
+                    showAspectToast(`⚡ Connecting to swarm for ${t.name || 'torrent'}...`);
+                    try {
+                        const res = await window.AndroidBridge.streamTorrent(t.magnet, t.name || currentSourcesState.itemTitle);
+                        if (!res || !res.success || !res.streamUrl) {
+                            throw new Error((res && res.error) || 'Failed to start WebTorrent stream');
+                        }
+                        const isHtml5Video = /\.(mp4|m4v|webm)(\?|$)/i.test(res.fileName || '');
+                        if (isHtml5Video) {
+                            const p = (currentSourcesState && currentSourcesState.params) || {};
+                            const isMovie = (p.type === 'movie' || (p.item && p.item.type === 'movie'));
+                            const season = p.season || 1;
+                            const episode = p.episode || 1;
+                            const displayTitle = currentSourcesState.itemTitle || res.fileName || t.name;
+                            closeSourcesModal();
+                            closeDetailModal();
+                            playStreamInApp(res.streamUrl, displayTitle, 'WebTorrent P2P', (p.item && p.item.poster) || currentSourcesState.poster, {
+                                streamType: 'direct',
+                                startAt: p.item ? getSavedVodPosition(p.item, isMovie ? 'movie' : 'series', season, episode) : 0
+                            });
+                            showAspectToast(`⚡ Streaming ${res.fileName} (${res.numPeers} peers)`);
+                        } else {
+                            window.AndroidBridge.openInVlc(res.streamUrl, res.fileName || t.name || currentSourcesState.itemTitle);
+                            showAspectToast(`🎬 Launched ${res.fileName} in VLC (${res.numPeers} peers)`);
+                        }
+                    } catch (err) {
+                        showAspectToast(`⚠️ WebTorrent error: ${err.message}`);
+                    } finally {
+                        btn.disabled = false;
+                        btn.textContent = origText;
+                    }
+                });
+            });
 
             list.querySelectorAll('.btn-t-torrserve').forEach(btn => {
                 btn.addEventListener('click', () => {
@@ -11128,6 +11413,29 @@
                 <button id="loadUrlBtn" class="ott-btn-primary">
                     <span>⚡</span> Fetch & Load Playlist URL
                 </button>
+
+                <!-- Optional Local Desktop Companion Server (BYOC: shown only when local binary detected) -->
+                <div id="desktopJioCompanionBox" style="display:none; margin-top: 12px; padding: 12px; border-radius: 10px; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.28);">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+                        <div style="font-size: 12px; font-weight: 700; color: #38bdf8;">⚡ Local JioTV Go Companion</div>
+                        <span id="desktopJioStatusPill" style="font-size: 11px; font-weight: 700; color: #94a3b8;">Offline</span>
+                    </div>
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                        <button type="button" id="btnDesktopJioToggle" class="ott-btn-secondary" style="font-size: 11.5px; padding: 6px 12px;">▶ Start</button>
+                        <button type="button" id="btnDesktopJioLogin" class="ott-btn-secondary" style="font-size: 11.5px; padding: 6px 12px;">🔑 OTP Login</button>
+                        <button type="button" id="btnDesktopJioLoad" class="ott-btn-primary" style="flex: 1; margin: 0; padding: 6px 12px; font-size: 11.5px;" disabled>↻ Sync into Live TV</button>
+                    </div>
+                    <div id="desktopJioOtpPanel" style="display:none; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08);">
+                        <div style="display: flex; gap: 6px;">
+                            <input type="tel" id="desktopJioPhone" class="ott-source-input" placeholder="10-digit Jio mobile" maxlength="10" style="flex: 1; margin: 0; height: 34px; font-size: 12px;">
+                            <button type="button" id="btnDesktopJioSendOtp" class="ott-btn-secondary" style="font-size: 11px; white-space: nowrap;">Send OTP</button>
+                        </div>
+                        <div style="display: flex; gap: 6px;">
+                            <input type="text" id="desktopJioOtp" class="ott-source-input" placeholder="6-digit OTP" maxlength="6" style="flex: 1; margin: 0; height: 34px; font-size: 12px;">
+                            <button type="button" id="btnDesktopJioVerifyOtp" class="ott-btn-primary" style="width: auto; margin: 0; padding: 0 12px; font-size: 11px; white-space: nowrap;">Verify</button>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <!-- TAB 2: LOCAL FILE -->

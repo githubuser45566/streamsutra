@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=StreamSutra
+Comment=Watch Live TV, Movies, and TV Series on Linux
+Exec=streamsutra %U
+Icon=streamsutra
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Player;TV;
+StartupWMClass=streamsutra-linux
+Keywords=IPTV;StreamSutra;LiveTV;Stream;Television;Movies;Cinema;
+MimeType=x-scheme-handler/streamsutra;

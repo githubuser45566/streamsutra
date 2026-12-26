@@ -1,20 +1,20 @@
 {
-  "webVersion": "1.5.3",
-  "webBuild": 6,
+  "webVersion": "1.5.4",
+  "webBuild": 10,
   "minNativeVersionCode": 9,
-  "updatedAt": "2026-12-26T14:28:05.559Z",
-  "notes": "v1.5.3 (webBuild 6): Franchise & Universe management (Dune-style timelines, search universes, library sagas, Next in Saga)",
+  "updatedAt": "2026-12-26T15:38:12.158Z",
+  "notes": "v1.5.4 (webBuild 10): Multi-platform Desktop Linux Electron runtime, StreamSutra branding, top header nav & live pause/log fixes",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "8cd25bfa356f15f1c78d0aa3b3cf3e32e9a9b1cae333004c90b4d3cff1d0d032",
-      "bytes": 612125
+      "sha256": "93bfd7fdc2550a09cebd3d1a30d9af53315f3bca29e90d70321659d6986d4de2",
+      "bytes": 632513
     },
     {
       "path": "styles/app.css",
-      "sha256": "e104409cbfb329bb83ba3e747363709f4a3b0e7f81ab4e8ceef8a57b305243d4",
-      "bytes": 144490
+      "sha256": "215bcd589054a9acae639a14f4b3b6cbc6e1f94acc729843f50239f89cbf95ab",
+      "bytes": 146277
     },
     {
       "path": "stremio_addons.js",
