@@ -2,7 +2,7 @@
 
 > **Open-Source Bring-Your-Own-Content (BYOC) Hybrid Media Player for Android (`arm64-v8a`)**
 >
-> *Hybrid LibVLC + Artplayer/HLS • Stremio v3 BYOC • Multi-View • TV Ergonomics*
+> *Hybrid LibVLC + Artplayer/HLS • Stremio v3 BYOC • Franchise Sagas • OTA Updates • PiP & Multi-View*
 
 [![CI](https://github.com/githubuser45566/streamsutra/actions/workflows/ci.yml/badge.svg)](https://github.com/githubuser45566/streamsutra/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/Code%20License-MIT-blue.svg)](LICENSE)
@@ -18,7 +18,7 @@
 
 **StreamSutra** is an ad-free, open-source Android media player built strictly around the **Bring-Your-Own-Content (BYOC)** model.
 
-It pairs an Android native shell (**WebView + `HttpProxy` + embedded LibVLC `3.0.21 Vetinari`**) with an in-app HTML/CSS/JS player & discovery interface (**Artplayer `v5.2.5` + `hls.js v1.7.4` + Stremio Addon Protocol v3 client**) to play your own Live IPTV playlists, Xtream Codes accounts, XMLTV guides, local `.m3u` files, and user-installed Stremio VOD addons.
+It pairs an Android native shell (**WebView + `HttpProxy` + 4 MiB chunked `VodRangeProxy` + embedded LibVLC `3.0.21 Vetinari`**) with an in-app HTML/CSS/JS player & discovery interface (**Artplayer `v5.2.5` + `hls.js v1.7.4` + Stremio Addon Protocol v3 client + `FranchiseEngine` + SHA-256 OTA web-bundle updater**) across **Live TV**, **Movies**, **TV Series**, and **My Library** to play your own Live IPTV playlists, Xtream Codes accounts, XMLTV guides, local `.m3u` files, and user-installed Stremio VOD addons.
 
 ---
 
@@ -33,7 +33,7 @@ It pairs an Android native shell (**WebView + `HttpProxy` + embedded LibVLC `3.0
 | Capability | Out-of-the-Box (Built-In) | User-Provided / External Setup Required |
 |---|---|---|
 | **Sample Channels & Films** | Starter [assets/playlist.m3u](assets/playlist.m3u) + `Open Cinema` CC-BY shorts | Your personal M3U/M3U8 URL, local `.m3u` file, Xtream Codes credentials, or XMLTV EPG URL |
-| **VOD Catalogs & Metadata** | `Cinemeta` catalog metadata (`v3-cinemeta.strem.io`) | Optional personal **TMDb v3 API key** for TMDb discovery/episode metadata |
+| **VOD Catalogs & Metadata** | `Cinemeta` catalog metadata (`v3-cinemeta.strem.io`) & curated franchise timelines (`FranchiseEngine`) | Optional personal **TMDb v3 API key** for TMDb discovery, `/collection` IDs & episode metadata |
 | **Movie & Series Streams** | Legal `Open Cinema` CC-BY sample streams only | Your own **Stremio v3 addon** manifest URLs or local **TorrServe** server (`http://<host>:8090`) |
 | **Subtitles & Multi-Audio** | LibVLC embedded SPU/multi-audio + HLS tracks + `OpenSubtitles v3` lookup | None (OpenSubtitles v3 works publicly; local `.srt`/`.vtt` depends on stream/addon) |
 | **Skip Intro / Recap / Credits** | Embedded LibVLC chapters + **TheIntroDB v4** anonymous lookups + heuristic fallback | Optional personal **TheIntroDB API key** for higher request limits |
@@ -44,19 +44,21 @@ It pairs an Android native shell (**WebView + `HttpProxy` + embedded LibVLC `3.0
 
 ### 📡 1. Hybrid Playback Router (Artplayer + LibVLC `3.0.21`)
 - **Pre-Flight Routing (`shouldUseNativeVlcPlayer`):** Live standard `.m3u8` HLS streams run via Artplayer + `hls.js`, while VOD streams, `.mkv`/`.ts`/`.mpd`, extensionless IPTV proxies, and custom-header (`User-Agent`/`Referer`) or non-CORS streams route directly to native **LibVLC** on a dedicated background `ExecutorService` (`mVlcEngineExecutor`) to avoid UI freezes.
-- **Hot-Handover & Watchdog Profiles:** Live HLS failures automatically hand over to native LibVLC; LibVLC adapts between `fast-zap` and `jitter-shield` buffering profiles with PTS stall watchdogs (`4.5s` Live / `15s` VOD).
-- **Local `HttpProxy` & Native HTTP Bridge:** Bypasses WebView CORS and mixed-content restrictions for remote M3U/XMLTV/Stremio manifests and custom-header streams.
+- **Hot-Handover & Chunked `VodRangeProxy`:** Live HLS failures automatically hand over to native LibVLC; LibVLC adapts between `fast-zap` and `jitter-shield` (`vod-shield` `25s` handshake) profiles with PTS stall watchdogs (`4.5s` Live / `15s` VOD), while `VodRangeProxy` splits long HTTP VOD streams into fast `4 MiB` range chunks with automatic CDN redirect/token refresh.
+- **Top-Left Stream Network HUD & Native HTTP Bridge:** Displays live rolling download speed and `%` downloaded/buffered (`#streamNetworkBadge`), while `HttpProxy` + `AndroidBridge` bypass WebView CORS and mixed-content restrictions for remote M3U/XMLTV/Stremio manifests.
 
-### 🎬 2. Movies, Series & Stremio v3 BYOC Discovery
+### 🎬 2. Movies, TV Series, Franchises & Stremio v3 BYOC Discovery
 - **Stremio Protocol v3 Client:** Supports `/manifest.json`, `/catalog`, `/meta`, `/stream`, and `/subtitles` plus `stremio://` deep links and `AndroidBridge` fallback.
 - **Hotstar-Inspired Title Detail UI:** 16:9 hero backdrop, crisp primary `Resume` CTA with bottom progress fill, **`Watch from Beginning S1 E1`**, underlined season tabs (`#seasonTabs`), compact episode list with per-episode progress bars, and direct stream/torrent picker (`⚡`).
-- **Continue Watching & Timestamp-Safe Source Switching:** Tracks movies and per-episode Series progress (`episodesProgress`), opens Series Detail directly from Continue Watching, preserves live playback timestamps across server/source switches (including TorrServe), and stays docked cleanly across Live/Movies/Series tabs without startup auto-play.
+- **Franchise & Universe Management (`FranchiseEngine`):** Connects movies and TV spin-offs chronologically across TMDb collections and zero-key Cinemeta search (e.g. *Dune: Part One → Dune: Part Two → Dune: Prophecy*). Includes timeline rails inside `#detailModal` with internal `← Back` stack (`detailNavStack`), Search Universe Banners above results, an **Iconic Franchises & Sagas** rail, and **My Library → Franchises & Universes** custom/pinned sagas with reordering (`↑`/`↓`) and backup export/import.
+- **Continue Watching & Timestamp-Safe Source Switching:** Tracks movies and per-episode Series progress (`episodesProgress`), opens Series Detail directly from Continue Watching, preserves live playback timestamps across server/source switches (including TorrServe), and stays docked cleanly across all four tabs without startup auto-play.
 
-### ⏭ 3. Skip Intro / Recap / Preview / Credits & Same-Source Next Episode
-- **TheIntroDB v4 + LibVLC Chapters:** Fetches community timestamps from `https://api.theintrodb.org/v4/media` (`imdb_id` → `tvdb_id` → `tmdb_id` with HTTP `429` backoff and local caching) and reads embedded LibVLC chapters (`intro`/`credits`), surfacing **`Skip Recap` / `Skip Intro` / `Skip Preview`** and **`Up Next`** overlays (`#vodSkipIntroBtn`, `#vodNextEpisodeCard`).
+### ⏭ 3. Skip Intro / Recap / Preview / Credits & Manual Up Next
+- **TheIntroDB v4 + LibVLC Chapters:** Fetches community timestamps from `https://api.theintrodb.org/v4/media` (`imdb_id` → `tvdb_id` → `tmdb_id` with HTTP `429` backoff and local caching) and reads embedded LibVLC chapters (`intro`/`credits`), surfacing manual **`Skip Recap` / `Skip Intro` / `Skip Preview`**, **`Up Next`**, and movie **`Next in Saga`** overlays (`#vodSkipIntroBtn`, `#vodNextEpisodeCard`) — never auto-advancing without user confirmation.
 - **Same-Source Episode Rollover:** `selectBestMatchingStream()` matches the next episode from the same `bingeGroup`, addon, CDN host, and quality profile while filtering out duplicate URLs and mismatched episode tags.
 
-### 🎮 4. Live TV Ergonomics, Multi-View & PiP
+### 🔄 4. In-App Instant OTA Updates & Live TV Ergonomics
+- **Dual Self-Updater:** `About & Updates` checks `assets/ota_manifest.json` on `main` to pull SHA-256 verified HTML/JS/CSS bundle updates in-app without reinstalling the APK (with boot-failure rollback protection), and uses Android `FileProvider` for full APK release upgrades when native changes ship.
 - **BYOC Live IPTV:** Remote `.m3u`/`.m3u8`/`.m3u.gz` URLs, local storage `.m3u` files, Xtream Codes API, and compressed XMLTV EPG schedules with IndexedDB caching.
 - **Custom Fullscreen HUD:** Swipe surfing, fullscreen channel drawer, dynamic Category/Language/Quality/Country cascading filters, `0–9` keypad + D-Pad TV remote navigation, Quick-Flip recents, and Sleep Timer (`15m`–`120m`).
 - **Dual Multi-View Split Screen:** Simultaneous 2-channel live playback with 1-tap audio focus switching.
@@ -68,22 +70,23 @@ It pairs an Android native shell (**WebView + `HttpProxy` + embedded LibVLC `3.0
 
 ```text
 StreamSutra (org.streamsutra.app — API 21–34, arm64-v8a)
-├── Native Android Shell (src/org/streamsutra/app/MainActivity.java, ~2,905 LOC)
-│   ├── Fullscreen WebView serving https://streamsutra.app/index.html from assets/
-│   ├── AndroidBridge (@JavascriptInterface) + native HttpURLConnection / CORS bypass
-│   ├── Embedded LibVLC 3.0.21 Vetinari on serial ExecutorService (mVlcEngineExecutor)
-│   ├── Localhost HttpProxy, PiP controller & ONC memory firewall (onTrimMemory)
-│   └── File logger -> /sdcard/Download/streamsutra_debug.log
+├── Native Android Shell (src/org/streamsutra/app/)
+│   ├── MainActivity.java     # ~3,461 LOC: WebView, OTA bundle/FileProvider updater, LibVLC, PiP, HttpProxy
+│   └── VodRangeProxy.java    # ~525 LOC: 4 MiB chunked VOD HTTP proxy + CDN redirect/range session handler
 │
 └── Web Application Layer (assets/)
-    ├── index.html          # SPA tabs, HUD, Detail/Sources/Addons modals, Watch History, Overlays
-    ├── stremio_addons.js   # Stremio v3 client, same-source matcher, TheIntroDB v4 client
-    ├── sources_engine.js   # Stream resolution aggregator
-    ├── tmdb_engine.js      # Optional user-key TMDb v3 client
-    ├── artplayer.js        # Artplayer v5.2.5 (MIT)
-    ├── hls.min.js          # hls.js v1.7.4 (Apache-2.0)
-    ├── webtor_sdk.js       # Webtor Embed SDK v0.2.19 (MIT)
-    ├── media_catalog.js / epg_data.js / playlist.m3u / hrtfs/
+    ├── index.html            # SPA (Live TV / Movies / TV Series / My Library), HUD, modals, overlays
+    ├── styles/app.css        # Responsive mobile/landscape theme, Discovery/Detail/Franchise UI styles
+    ├── stremio_addons.js     # Stremio v3 client, same-source matcher, TheIntroDB v4 client
+    ├── discovery_engine.js   # Filtering, sorting, BYOC/TMDb rail & grid orchestration
+    ├── franchise_engine.js   # Cross-format Universe resolution, progress tracking & custom saga CRUD
+    ├── sources_engine.js     # Stream resolution aggregator
+    ├── tmdb_engine.js        # Optional user-key TMDb v3 client & collection fetcher
+    ├── ota_manifest.json     # SHA-256 web-bundle manifest (generated by scripts/generate_ota_manifest.js)
+    ├── artplayer.js          # Artplayer v5.2.5 (MIT)
+    ├── hls.min.js            # hls.js v1.7.4 (Apache-2.0)
+    ├── webtor_sdk.js         # Webtor Embed SDK v0.2.19 (MIT)
+    └── epg_data.js / playlist.m3u / hrtfs/
 ```
 
 ---
@@ -128,11 +131,11 @@ bash build_apk.sh
 
 GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main`:
 
-1. **JS Unit, Protocol & UI Regression Suite (27 tests):**
+1. **JS Unit, Protocol & UI Regression Suite (34 tests):**
    ```bash
    node tests/test_stremio_addons.js
    ```
-   Covers legal defaults, Stremio v3 normalization/CORS fallback, LibVLC routing/profiles/ANR threading invariants, M3U/XMLTV parsing, UI layout/PiP contracts, same-source matching, episode resume, Hotstar Detail UI, and TheIntroDB v4 client behavior (using mocked HTTP responses).
+   Covers legal defaults, Stremio v3 normalization/CORS fallback, LibVLC routing/profiles/ANR threading invariants, `VodRangeProxy` + network HUD, M3U/XMLTV parsing, UI layout/PiP contracts, same-source matching, episode resume, Hotstar Detail UI, TheIntroDB v4 client behavior, OTA manifest integrity, and `FranchiseEngine` (with mocked HTTP responses).
 2. **4-Tier E2E Test Suite (207 tests across Tiers 1–4):**
    ```bash
    node tests/run_e2e_tests.js
