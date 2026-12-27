@@ -12,9 +12,9 @@ const TESTS_DIR = __dirname;
 const TIERS = [
     {
         id: 1,
-        name: 'Tier 1: Feature Coverage (18 features x 5 tests)',
+        name: 'Tier 1: Feature Coverage (89 tests)',
         file: path.join(TESTS_DIR, 'tier1_feature_coverage.test.js'),
-        expectedMin: 90
+        expectedMin: 89
     },
     {
         id: 2,
@@ -30,9 +30,9 @@ const TIERS = [
     },
     {
         id: 4,
-        name: 'Tier 4: Real-World Application Scenarios (9 E2E)',
+        name: 'Tier 4: Real-World Application Scenarios (8 E2E)',
         file: path.join(TESTS_DIR, 'tier4_real_world_scenarios.test.js'),
-        expectedMin: 9
+        expectedMin: 8
     }
 ];
 

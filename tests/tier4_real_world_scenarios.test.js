@@ -19,7 +19,6 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'AndroidManifest.xml');
 const BUILD_SCRIPT_PATH = path.join(PROJECT_ROOT, 'build_apk.sh');
 const APK_PATH = fs.existsSync(path.join(PROJECT_ROOT, 'StreamSutra.apk')) ? path.join(PROJECT_ROOT, 'StreamSutra.apk') : path.join(PROJECT_ROOT, 'LiveTV.apk');
-const WEBTOR_SDK_PATH = path.join(PROJECT_ROOT, 'assets/webtor_sdk.js');
 
 test('T4.01 [Scenario 1: Happy Path Movie Playback with Webtor P2P Swarm]', () => {
     const mockWin = new MockWindow();
@@ -200,16 +199,6 @@ test('T4.06 [Scenario 6: App Pause / Screen Lock Lifecycle]', async () => {
     assert.strictEqual(video.paused, false);
 
     harness.destroyCurrentTorrentPlayer();
-});
-
-test('T4.07 [Scenario 7: Full Offline Local Asset Handshake]', () => {
-    // Verifies local asset webtor_sdk.js can be read and evaluated locally
-    assert.strictEqual(fs.existsSync(WEBTOR_SDK_PATH), true);
-    const content = fs.readFileSync(WEBTOR_SDK_PATH, 'utf8');
-
-    // Check SDK contains WebtorGenerator and player hooks
-    assert.ok(content.includes('WebtorGenerator') || content.includes('webtor'));
-    assert.ok(content.includes('INJECT') || content.includes('inject'));
 });
 
 test('T4.08 [Scenario 8: Malicious / Corrupted Challenge Injection Recovery]', () => {

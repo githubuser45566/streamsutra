@@ -99,7 +99,6 @@ StreamSutra (org.streamsutra.app — Android API 21–34 arm64-v8a + Desktop Lin
     ├── ota_manifest.json         # SHA-256 web-bundle manifest (scripts/generate_ota_manifest.js)
     ├── artplayer.js              # Artplayer v5.2.5 (MIT)
     ├── hls.min.js                # hls.js v1.7.4 (Apache-2.0)
-    ├── webtor_sdk.js             # Webtor Embed SDK v0.2.19 (MIT)
     └── epg_data.js / playlist.m3u / icon.png / hrtfs/
 ```
 
@@ -175,7 +174,7 @@ GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs au
    node --test tests/test_desktop_bridge.js
    ```
    Covers `http_fetcher.js` scheme/header/gzip/SSRF guards, `epg_parser.js` gzip XMLTV offsets & chronological sorting, `DesktopOtaManager` SHA-256 path/rollback checks, `AndroidBridge` async IPC & `Escape` parity, single-instance lock & window-state persistence, keyboard shortcuts, fixed-port persistence, Live TV manual pause/log assertions, and MKV/extensionless VLC handoff + PiP pause (`D8`).
-3. **4-Tier E2E Test Suite (207 tests across Tiers 1–4):**
+3. **4-Tier E2E Test Suite (205 tests across Tiers 1–4):**
    ```bash
    node tests/run_e2e_tests.js
    ```

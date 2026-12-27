@@ -24,7 +24,6 @@ The MIT License applies **only** to StreamSutra's original code. The third-party
 |---|---|---|---|---|
 | **Artplayer** | `assets/artplayer.js` | `v5.2.5` | Copyright (c) 2017–2025 Harvey Zack (`github.com/zhw2590582/ArtPlayer`) | **MIT** |
 | **hls.js** | `assets/hls.min.js` | `v1.7.4` | video-dev / Dailymotion (`github.com/video-dev/hls.js`) | **Apache-2.0** *(also embeds `regenerator-runtime`, MIT, Facebook/Meta)* |
-| **Webtor Embed SDK** | `assets/webtor_sdk.js` | `v0.2.19` | Webtor (`@webtor/embed-sdk-js`, `github.com/webtor-io/embed-sdk-js`) | **MIT** |
 
 ---
 

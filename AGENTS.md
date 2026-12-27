@@ -23,7 +23,7 @@ streamsutra/
 │   ├── stremio_addons.js            # Stremio v3 client, same-source matcher, TheIntroDB v4 client
 │   ├── sources_engine.js            # Unified stream aggregator
 │   ├── tmdb_engine.js               # Optional user-key TMDb v3 metadata client
-│   ├── webtor_sdk.js / media_catalog.js / epg_data.* / artplayer.js / hls.min.js / playlist.m3u / hrtfs/
+│   ├── media_catalog.js / epg_data.* / artplayer.js / hls.min.js / playlist.m3u / hrtfs/
 └── tests/
     ├── test_stremio_addons.js       # Node unit & HTML/Java invariant suite
     └── run_e2e_tests.js             # 4-tier E2E runner (tests/tier1..tier4)

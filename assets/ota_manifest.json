@@ -1,20 +1,20 @@
 {
   "webVersion": "1.5.6",
-  "webBuild": 24,
+  "webBuild": 25,
   "minNativeVersionCode": 9,
-  "updatedAt": "2026-12-27T15:11:19.039Z",
+  "updatedAt": "2026-12-27T15:35:29.664Z",
   "notes": "v1.5.5 (webBuild 16): Phase 3 Personal Media Servers (Jellyfin/Emby/WebDAV LAN Direct Play)",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "d4d18220084dea034857a565d397076eebd886618f0f06ce32142c4266113927",
-      "bytes": 727047
+      "sha256": "d1f28ac5de15a685fcf29acde20b1fa6eb6b5157ceb8d457552045ed21403efb",
+      "bytes": 725437
     },
     {
       "path": "styles/app.css",
-      "sha256": "0245a26d15a8c7725d05383d65f057671dea0837fec6a81477081c44e16b752f",
-      "bytes": 153302
+      "sha256": "b339a41852bbd92d333f5018f8c178cde7647f750a90f65f72496b85c1737788",
+      "bytes": 150085
     },
     {
       "path": "stremio_addons.js",

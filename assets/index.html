@@ -2441,7 +2441,7 @@
 
         // Initialize App with robust error shielding
         const APP_VERSION = '1.5.6';
-        const WEB_BUILD = 24;
+        const WEB_BUILD = 25;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
         const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
         let __manualUpdateCheckInFlight = false;
@@ -3927,15 +3927,8 @@
                 embedFrame.src = 'about:blank';
                 embedFrame.style.display = 'none';
             }
-            const webtorBox = document.getElementById('webtorContainer');
-            if (webtorBox) {
-                webtorBox.innerHTML = '';
-                webtorBox.style.display = 'none';
-            }
             const sBar = document.getElementById('streamServerBar');
             if (sBar) sBar.style.display = 'none';
-            const statsHud = document.getElementById('torrentStatsHud');
-            if (statsHud) statsHud.style.display = 'none';
             if (typeof stopTorrentStatsMonitor === 'function') stopTorrentStatsMonitor();
             activeStreamSession = null;
             if (typeof watchProgressTimer !== 'undefined' && watchProgressTimer) clearInterval(watchProgressTimer);
@@ -4130,18 +4123,6 @@
             const item = session && session.params && session.params.item;
             const id = item && (item.id || item.imdbId || item.tmdbId || item.title);
             return id ? String(id) : '';
-        }
-
-        function getShowIntroSkipSeconds(session) {
-            const key = getShowIntroPrefKey(session);
-            if (!key) return 85;
-            try {
-                const map = JSON.parse(localStorage.getItem('streamsutra_show_intro_skip') || '{}');
-                const val = Number(map[key]);
-                return (isFinite(val) && val >= 15 && val <= 210) ? Math.floor(val) : 85;
-            } catch (e) {
-                return 85;
-            }
         }
 
         function saveShowIntroSkipSeconds(session, sec) {
@@ -8424,10 +8405,6 @@
             if (modal) modal.classList.remove('active');
         }
 
-        function closeAboutModal() {
-            closeChangelogModal();
-        }
-
         function refreshLogViewer(isAuto = false) {
             const content = document.getElementById('logViewerContent');
             const filterInput = document.getElementById('logFilterInput');
@@ -8747,18 +8724,9 @@
                 embedFrame.src = '';
                 embedFrame.style.display = 'none';
             }
-            const webtorBox = document.getElementById('webtorContainer');
-            if (webtorBox) {
-                webtorBox.innerHTML = '';
-                webtorBox.style.display = 'none';
-            }
             const sBar = document.getElementById('streamServerBar');
             if (sBar) {
                 sBar.style.display = 'none';
-            }
-            const statsHud = document.getElementById('torrentStatsHud');
-            if (statsHud) {
-                statsHud.style.display = 'none';
             }
             if (restoreChannel && activeTab === 'paneLive') {
                 if (currentChannel) {
@@ -10244,8 +10212,6 @@
             } else if (typeof stopTorrentStatsMonitor === 'function') {
                 stopTorrentStatsMonitor();
             }
-            const statsHud = document.getElementById('torrentStatsHud');
-            if (statsHud) statsHud.style.display = 'none';
 
             activeStreamSession = {
                 type: 'trailer',
@@ -10254,11 +10220,6 @@
             };
 
             const embedFrame = document.getElementById('embedPlayerFrame');
-            const webtorBox = document.getElementById('webtorContainer');
-            if (webtorBox) {
-                webtorBox.innerHTML = '';
-                webtorBox.style.display = 'none';
-            }
             const sBar = document.getElementById('streamServerBar');
             if (sBar) sBar.style.display = 'none';
 
