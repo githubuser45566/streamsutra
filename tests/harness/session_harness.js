@@ -6,14 +6,14 @@
 
 const TORRENT_PROVIDERS = [
     {
-        id: 'webtor_sdk',
-        name: 'Webtor P2P (SDK)',
-        badge: 'Transcoded • Multi-Audio',
-        type: 'sdk',
-        icon: '🧲',
+        id: 'webtorrent_p2p',
+        name: 'WebTorrent P2P',
+        badge: 'Local Swarm • P2P',
+        type: 'p2p',
+        icon: '⚡',
         isDefault: true,
         timeoutMs: 12000,
-        description: 'Webtor embedded SDK with server-side transcoding'
+        description: 'Built-in P2P torrent swarm & TorrServe streaming engine'
     },
     {
         id: 'webtor_web',

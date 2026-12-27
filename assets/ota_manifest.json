@@ -1,14 +1,14 @@
 {
   "webVersion": "1.5.6",
-  "webBuild": 25,
+  "webBuild": 26,
   "minNativeVersionCode": 9,
-  "updatedAt": "2026-12-27T15:35:29.664Z",
-  "notes": "v1.5.5 (webBuild 16): Phase 3 Personal Media Servers (Jellyfin/Emby/WebDAV LAN Direct Play)",
+  "updatedAt": "2026-12-27T15:44:23.474Z",
+  "notes": "v1.5.6 (webBuild 26): Web bundle, security hardening, and playback/UX updates",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "d1f28ac5de15a685fcf29acde20b1fa6eb6b5157ceb8d457552045ed21403efb",
+      "sha256": "efe83f9a06165e44ddbc1f5f3ccdb2f4e5a80f6f74767f5771cdd313a49fc80b",
       "bytes": 725437
     },
     {

@@ -236,7 +236,7 @@ test('T3.14 [F04 x F02]: WebView Asset Interception + Script Signature URL Match
 });
 
 test('T3.15 [F05 x F06]: WebRTC Permissions + Provider Registry Swarm compatibility', () => {
-    const providersRequiringP2P = TORRENT_PROVIDERS.filter(p => p.type === 'sdk' || p.type === 'iframe');
+    const providersRequiringP2P = TORRENT_PROVIDERS.filter(p => p.type === 'p2p' || p.type === 'sdk' || p.type === 'iframe');
     assert.strictEqual(providersRequiringP2P.length, 4);
 
     const webrtcPermissions = ['android.webkit.resource.PROTECTED_MEDIA_ID', 'android.webkit.resource.AUDIO_CAPTURE'];

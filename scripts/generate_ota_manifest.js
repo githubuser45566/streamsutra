@@ -78,12 +78,17 @@ function main() {
         };
     });
 
+    const prevNotes = prev && typeof prev.notes === 'string' ? prev.notes.trim() : '';
+    const expectedPrefix = `v${idxMeta.webVersion} (webBuild ${webBuild}):`;
+    const resolvedNotes = customNotes
+        || (prevNotes.startsWith(expectedPrefix) ? prevNotes : `${expectedPrefix} Web bundle, security hardening, and playback/UX updates`);
+
     const manifest = {
         webVersion: idxMeta.webVersion,
         webBuild,
         minNativeVersionCode,
         updatedAt: new Date().toISOString(),
-        notes: customNotes || (prev && prev.notes) || 'Instant in-app web bundle & playback improvements',
+        notes: resolvedNotes,
         baseRawUrl: 'https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/',
         files
     };

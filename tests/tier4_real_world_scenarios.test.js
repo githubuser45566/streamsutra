@@ -41,7 +41,7 @@ test('T4.01 [Scenario 1: Happy Path Movie Playback with Webtor P2P Swarm]', () =
     // Step 1: User selects movie and launches streaming session
     const session = harness.startSession(movieTorrent, 'VisionQuest (2025)', 'poster.jpg');
     assert.strictEqual(session.providerIndex, 0);
-    assert.strictEqual(session.providers[0].id, 'webtor_sdk');
+    assert.strictEqual(session.providers[0].id, 'webtorrent_p2p');
     assert.ok(session.watchdogTimer !== null);
 
     // Step 2: Simulate Webtor challenge handshake
