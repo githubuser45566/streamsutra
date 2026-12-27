@@ -35,7 +35,7 @@
         return `
             <div class="discovery-card" data-id="${escapeHtmlSafe(String(item.id))}" data-type="${escapeHtmlSafe(item.type || 'movie')}">
                 <div class="discovery-card-poster-wrap">
-                    <img class="discovery-card-poster" src="${poster}" alt="${escapeHtmlSafe(item.title)}" loading="lazy">
+                    <img class="discovery-card-poster" src="${poster}" alt="${escapeHtmlSafe(item.title)}" loading="lazy" decoding="async">
                     <span class="discovery-card-badge">★ ${escapeHtmlSafe(item.rating || '8.0')}</span>
                     ${item.year ? `<span class="discovery-card-year">${escapeHtmlSafe(item.year)}</span>` : ''}
                 </div>
@@ -57,7 +57,7 @@
             return `
                 <div class="media-card" data-id="${escapeHtmlSafe(String(item.id))}" data-type="${escapeHtmlSafe(item.type || 'movie')}">
                     <div class="media-poster-wrap">
-                        <img class="media-poster" src="${escapeHtmlSafe(item.poster || '')}" alt="${escapeHtmlSafe(item.title)}" loading="lazy">
+                        <img class="media-poster" src="${escapeHtmlSafe(item.poster || '')}" alt="${escapeHtmlSafe(item.title)}" loading="lazy" decoding="async">
                         <span class="media-rating-badge">★ ${escapeHtmlSafe(item.rating || '8.0')}</span>
                         ${item.year ? `<span class="media-year-badge">${escapeHtmlSafe(item.year)}</span>` : ''}
                     </div>

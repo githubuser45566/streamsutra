@@ -178,10 +178,37 @@
 
     const MAX_MEM_CACHE_ENTRIES = 80;
     const memCache = new Map();
+    const inFlightRequests = new Map();
     const tidbCache = new Map();
     const TIDB_CACHE_TTL_MS = 30 * 60 * 1000;
+    const unhealthyAddonHosts = new Map();
+    const ADDON_HOST_COOLDOWN_MS = 60 * 1000;
     let tidbRateLimitUntil = 0;
     const activeSubBlobUrls = new Set();
+
+    function getHostKey(url) {
+        try {
+            return new URL(url).host.toLowerCase();
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function isHostCooledDown(url) {
+        const host = getHostKey(url);
+        if (!host) return false;
+        const entry = unhealthyAddonHosts.get(host);
+        if (!entry) return false;
+        if (Date.now() < entry.untilMs) return true;
+        unhealthyAddonHosts.delete(host);
+        return false;
+    }
+
+    function markHostUnhealthy(url, reason = 'timeout') {
+        const host = getHostKey(url);
+        if (!host) return;
+        unhealthyAddonHosts.set(host, { untilMs: Date.now() + ADDON_HOST_COOLDOWN_MS, reason });
+    }
 
     function setMemCache(key, val) {
         if (!key) return;
@@ -285,6 +312,104 @@
         };
     }
 
+    const __pendingNativeFetches = new Map();
+    let __nativeFetchSeq = 0;
+
+    if (typeof window !== 'undefined') {
+        window.__resolveNativeFetch = function (payload) {
+            if (!payload || !payload.reqId) return;
+            const entry = __pendingNativeFetches.get(payload.reqId);
+            if (!entry) return;
+            __pendingNativeFetches.delete(payload.reqId);
+            if (entry.timer) clearTimeout(entry.timer);
+            entry.resolve({
+                status: Number(payload.status || 0),
+                body: typeof payload.body === 'string' ? payload.body : ''
+            });
+        };
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+            document.addEventListener('streamsutra:native-fetch-resolve', (e) => {
+                if (e && e.detail && typeof window.__resolveNativeFetch === 'function') {
+                    window.__resolveNativeFetch(e.detail);
+                }
+            });
+        }
+    }
+
+    async function nativeFetchAsync(url, opts = {}) {
+        const ab = (typeof window !== 'undefined' && window.AndroidBridge) ? window.AndroidBridge : null;
+        if (!ab) return { status: 0, body: '' };
+        const ua = opts.userAgent || null;
+        const ref = opts.referer || null;
+        const extraJson = opts.extraHeaders ? (typeof opts.extraHeaders === 'string' ? opts.extraHeaders : JSON.stringify(opts.extraHeaders)) : null;
+        const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 8500;
+
+        if (typeof ab.fetchUrlAsync === 'function') {
+            return await new Promise((resolve) => {
+                const reqId = `nf_${++__nativeFetchSeq}_${Date.now()}`;
+                const timer = setTimeout(() => {
+                    if (__pendingNativeFetches.delete(reqId)) {
+                        resolve({ status: -1, body: '' });
+                    }
+                }, timeoutMs + 2500);
+                __pendingNativeFetches.set(reqId, { resolve, timer });
+                try {
+                    ab.fetchUrlAsync(reqId, url, ua, ref, extraJson, timeoutMs);
+                } catch (e) {
+                    __pendingNativeFetches.delete(reqId);
+                    clearTimeout(timer);
+                    resolve({ status: -1, body: '' });
+                }
+            });
+        }
+
+        let txt = '';
+        if (extraJson && typeof ab.fetchUrlWithRequestHeaders === 'function') {
+            txt = ab.fetchUrlWithRequestHeaders(url, ua, ref, extraJson);
+        } else if (typeof ab.fetchUrlWithHeaders === 'function') {
+            txt = ab.fetchUrlWithHeaders(url, ua, ref);
+        } else if (typeof ab.fetchUrl === 'function') {
+            txt = ab.fetchUrl(url);
+        }
+        const status = (typeof ab.getLastFetchHttpStatus === 'function')
+            ? ab.getLastFetchHttpStatus()
+            : (txt && txt.trim() ? 200 : 0);
+        return { status, body: txt || '' };
+    }
+
+    async function nativeParseXmltvAsync(url, filterJson) {
+        const ab = (typeof window !== 'undefined' && window.AndroidBridge) ? window.AndroidBridge : null;
+        if (!ab) return '';
+        if (typeof ab.parseXmltvToJsonAsync === 'function') {
+            return await new Promise((resolve) => {
+                const reqId = `epg_${++__nativeFetchSeq}_${Date.now()}`;
+                const timer = setTimeout(() => {
+                    if (__pendingNativeFetches.delete(reqId)) resolve('');
+                }, 30000);
+                __pendingNativeFetches.set(reqId, {
+                    resolve: (res) => resolve(res && res.body ? res.body : ''),
+                    timer
+                });
+                try {
+                    ab.parseXmltvToJsonAsync(reqId, url, filterJson);
+                } catch (e) {
+                    __pendingNativeFetches.delete(reqId);
+                    clearTimeout(timer);
+                    resolve('');
+                }
+            });
+        }
+        if (typeof ab.parseXmltvToJson === 'function') {
+            return ab.parseXmltvToJson(url, filterJson) || '';
+        }
+        return '';
+    }
+
+    if (typeof window !== 'undefined') {
+        window.__nativeFetchAsync = nativeFetchAsync;
+        window.__nativeParseXmltvAsync = nativeParseXmltvAsync;
+    }
+
     async function fetchText(url, timeoutMs = 8500, options = {}) {
         const cacheKey = `txt:${url}`;
         const skipCache = Boolean(options && options.skipCache);
@@ -294,54 +419,88 @@
                 return cached.val;
             }
         }
+        if (options && options.useHostCooldown && isHostCooledDown(url)) {
+            throw new Error(`Host cooldown active after recent timeout (${getHostKey(url)})`);
+        }
 
-        let errLast = null;
+        const reqKey = `${url}|${Boolean(options && options.useHostCooldown)}|${Boolean(options && options.forceNativeFallback)}`;
+        if (!skipCache && inFlightRequests.has(reqKey)) {
+            return await inFlightRequests.get(reqKey);
+        }
+
+        const runPromise = (async () => {
+            let errLast = null;
+            let fetchTimedOut = false;
+            let timer = null;
+            try {
+                const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+                const res = await fetch(url, controller ? { signal: controller.signal } : {});
+                if (res && res.ok) {
+                    const txt = await res.text();
+                    if (!skipCache) setMemCache(cacheKey, txt);
+                    const host = getHostKey(url);
+                    if (host) unhealthyAddonHosts.delete(host);
+                    return txt;
+                }
+                if (res && res.status >= 500 && options && options.useHostCooldown) {
+                    markHostUnhealthy(url, `HTTP ${res.status}`);
+                }
+                errLast = new Error(`HTTP ${res ? res.status : 'error'}`);
+            } catch (err) {
+                errLast = err;
+                const msg = String(err && err.message || '');
+                const isAbortLike = Boolean(err && (err.name === 'AbortError' || /timeout|aborted/i.test(msg)));
+                if (isAbortLike) {
+                    fetchTimedOut = true;
+                }
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
+
+            // Native AndroidBridge fallback bypasses WebView CORS and LAN restrictions; skip only if WebView fetch already hit full timeout
+            if (typeof window !== 'undefined' && window.AndroidBridge && !(fetchTimedOut && !options.forceNativeFallback)) {
+                const nativeRes = await nativeFetchAsync(url, { timeoutMs });
+                const nativeTxt = nativeRes && nativeRes.body;
+                if (nativeTxt && nativeTxt.trim()) {
+                    if (!skipCache) setMemCache(cacheKey, nativeTxt);
+                    const host = getHostKey(url);
+                    if (host) unhealthyAddonHosts.delete(host);
+                    return nativeTxt;
+                }
+                if (nativeRes && (nativeRes.status === -1 || nativeRes.status === 0)) {
+                    if (options && options.useHostCooldown) {
+                        markHostUnhealthy(url, 'native-timeout');
+                    }
+                    if (!errLast || !/timeout|aborted/i.test(errLast.message)) {
+                        errLast = new Error('Native fetch timeout/unreachable');
+                    }
+                } else if (nativeRes && nativeRes.status >= 400) {
+                    if (nativeRes.status >= 500 && options && options.useHostCooldown) {
+                        markHostUnhealthy(url, `HTTP ${nativeRes.status}`);
+                    }
+                    errLast = new Error(`HTTP ${nativeRes.status}`);
+                }
+            } else if (fetchTimedOut && options && options.useHostCooldown) {
+                markHostUnhealthy(url, 'fetch-timeout');
+            }
+
+            throw errLast || new Error(`Failed fetching ${url}`);
+        })();
+
+        if (!skipCache) {
+            inFlightRequests.set(reqKey, runPromise);
+        }
         try {
-            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-            const res = await fetch(url, controller ? { signal: controller.signal } : {});
-            if (timer) clearTimeout(timer);
-            if (res && res.ok) {
-                const txt = await res.text();
-                if (!skipCache) setMemCache(cacheKey, txt);
-                return txt;
-            }
-            errLast = new Error(`HTTP ${res ? res.status : 'error'}`);
-        } catch (err) {
-            errLast = err;
-        }
-
-        // Native AndroidBridge fallback bypasses WebView CORS and LAN restrictions cleanly
-        if (window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithHeaders === 'function') {
-            const nativeTxt = window.AndroidBridge.fetchUrlWithHeaders(url, null, null);
-            if (nativeTxt && nativeTxt.trim()) {
-                if (!skipCache) setMemCache(cacheKey, nativeTxt);
-                return nativeTxt;
-            }
-            if (typeof window.AndroidBridge.getLastFetchHttpStatus === 'function') {
-                const status = window.AndroidBridge.getLastFetchHttpStatus();
-                if (status >= 400) {
-                    errLast = new Error(`HTTP ${status}`);
-                }
-            }
-        } else if (window.AndroidBridge && typeof window.AndroidBridge.fetchUrl === 'function') {
-            const nativeTxt = window.AndroidBridge.fetchUrl(url);
-            if (nativeTxt && nativeTxt.trim()) {
-                if (!skipCache) setMemCache(cacheKey, nativeTxt);
-                return nativeTxt;
-            }
-            if (typeof window.AndroidBridge.getLastFetchHttpStatus === 'function') {
-                const status = window.AndroidBridge.getLastFetchHttpStatus();
-                if (status >= 400) {
-                    errLast = new Error(`HTTP ${status}`);
-                }
+            return await runPromise;
+        } finally {
+            if (!skipCache) {
+                inFlightRequests.delete(reqKey);
             }
         }
-
-        throw errLast || new Error(`Failed fetching ${url}`);
     }
 
-    async function fetchJson(url, timeoutMs = 8500, options = {}) {
+    async function fetchJson(url, timeoutMs = 7000, options = {}) {
         const txt = await fetchText(url, timeoutMs, options);
         return JSON.parse(txt);
     }
@@ -1351,32 +1510,53 @@
                 }
 
                 if (matchedCands.length === 0) return;
-                for (const cid of matchedCands) {
-                    try {
-                        const url = `${addon.baseUrl}/stream/${encodeURIComponent(type)}/${encodeURIComponent(cid)}.json`;
-                        const data = await fetchJson(url);
-                        const rawList = data && Array.isArray(data.streams) ? data.streams : [];
-                        if (rawList.length === 0) {
-                            memCache.delete(`txt:${url}`);
-                            continue;
+                const addonDeadlineMs = 7500;
+                const queryAddon = async () => {
+                    for (const cid of matchedCands) {
+                        try {
+                            const url = `${addon.baseUrl}/stream/${encodeURIComponent(type)}/${encodeURIComponent(cid)}.json`;
+                            const data = await fetchJson(url, 5000, { useHostCooldown: true });
+                            const rawList = data && Array.isArray(data.streams) ? data.streams : [];
+                            if (rawList.length === 0) {
+                                memCache.delete(`txt:${url}`);
+                                continue;
+                            }
+                            for (const s of rawList) {
+                                const parsed = parseStremioStream(s, addon, title);
+                                if (!parsed) continue;
+                                const identity = parsed.url || parsed.infoHash || parsed.ytId || parsed.name;
+                                const dedupKey = `${parsed.streamType}|${identity}`;
+                                if (seenStreamKeys.has(dedupKey)) continue;
+                                seenStreamKeys.add(dedupKey);
+                                if (parsed.streamType === 'direct') directStreams.push(parsed);
+                                else if (parsed.streamType === 'torrent') torrentStreams.push(parsed);
+                                else externalStreams.push(parsed);
+                            }
+                            break;
+                        } catch (err) {
+                            const msg = String(err && err.message || '');
+                            console.warn(`[StremioAddons] Stream fetch failed on ${addon.name} (${cid}):`, msg);
+                            errors.push({ addonId: addon.id, addonName: `${addon.name} (${cid})`, error: msg });
+                            if (/timeout|aborted|cooldown/i.test(msg) || (err && err.name === 'AbortError')) {
+                                markHostUnhealthy(`${addon.baseUrl}/manifest.json`, 'stream-timeout');
+                                break;
+                            }
                         }
-                        for (const s of rawList) {
-                            const parsed = parseStremioStream(s, addon, title);
-                            if (!parsed) continue;
-                            const identity = parsed.url || parsed.infoHash || parsed.ytId || parsed.name;
-                            const dedupKey = `${parsed.streamType}|${identity}`;
-                            if (seenStreamKeys.has(dedupKey)) continue;
-                            seenStreamKeys.add(dedupKey);
-                            if (parsed.streamType === 'direct') directStreams.push(parsed);
-                            else if (parsed.streamType === 'torrent') torrentStreams.push(parsed);
-                            else externalStreams.push(parsed);
-                        }
-                        break;
-                    } catch (err) {
-                        console.warn(`[StremioAddons] Stream fetch failed on ${addon.name} (${cid}):`, err && err.message);
-                        errors.push({ addonId: addon.id, addonName: `${addon.name} (${cid})`, error: err.message });
                     }
-                }
+                };
+                let addonTimer = null;
+                await Promise.race([
+                    queryAddon(),
+                    new Promise((resolve) => {
+                        addonTimer = setTimeout(() => {
+                            markHostUnhealthy(`${addon.baseUrl}/manifest.json`, 'addon-deadline');
+                            errors.push({ addonId: addon.id, addonName: `${addon.name} (${targetId})`, error: 'Addon request deadline exceeded' });
+                            resolve();
+                        }, addonDeadlineMs);
+                    })
+                ]).finally(() => {
+                    if (addonTimer) clearTimeout(addonTimer);
+                });
             }));
 
             torrentStreams.sort((a, b) => (b.seeds || 0) - (a.seeds || 0));
@@ -1793,10 +1973,11 @@
                 }
             }
 
-            if (typeof window !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithHeaders === 'function') {
-                const txt = window.AndroidBridge.fetchUrlWithHeaders(url, null, null);
-                const status = typeof window.AndroidBridge.getLastFetchHttpStatus === 'function'
-                    ? window.AndroidBridge.getLastFetchHttpStatus()
+            if (typeof window !== 'undefined' && window.AndroidBridge) {
+                const nativeRes = await nativeFetchAsync(url, { timeoutMs: 6500 });
+                const txt = nativeRes && nativeRes.body;
+                const status = nativeRes && typeof nativeRes.status === 'number' && nativeRes.status !== 0
+                    ? nativeRes.status
                     : (txt && txt.trim() ? 200 : 0);
                 if (status === 204 || status === 404) {
                     return { status, stop: false, data: null };

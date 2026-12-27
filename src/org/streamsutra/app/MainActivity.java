@@ -2,10 +2,12 @@ package org.streamsutra.app;
 
 import android.app.Activity;
 import android.app.PictureInPictureParams;
+import android.content.BroadcastReceiver;
 import android.content.ClipboardManager;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
@@ -13,6 +15,9 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,6 +28,7 @@ import android.util.Log;
 import androidx.core.content.FileProvider;
 import android.util.Rational;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
@@ -93,16 +99,18 @@ public class MainActivity extends Activity {
     private FrameLayout mVlcContainer;
     private TextureView mVlcTextureView;
     private LibVLC mLibVlc;
-    private MediaPlayer mVlcPlayer;
+    private volatile MediaPlayer mVlcPlayer;
     private Media mCurrentVlcMedia;
     private final Object mVlcMediaLock = new Object();
     private volatile boolean mVlcActive = false;
     private boolean mVlcResumeOnForeground = false;
     private volatile boolean mJsPlaybackActive = false;
+    private volatile boolean mJsMediaSessionLoaded = false;
     private volatile boolean mStoppedWhileInPip = false;
     private boolean mLastVlcIsSeekable = false;
-    private int mVlcVolume = 100;
-    private boolean mVlcMuted = false;
+    private volatile int mVlcVolume = 100;
+    private volatile boolean mVlcMuted = false;
+    private volatile long mVlcSpuDelayMs = 0L;
     private int mVlcVideoW = 0;
     private int mVlcVideoH = 0;
     private int mVlcSarNum = 1;
@@ -122,15 +130,25 @@ public class MainActivity extends Activity {
     private final Handler mWatchdogHandler = new Handler(Looper.getMainLooper());
     private volatile long mLastPtsMs = -1;
     private volatile long mLastPtsWallMs = 0;
+    private volatile long mPlaybackStableSinceMs = 0;
     private volatile boolean mVlcIsPlaying = false;
-    private int mPtsWatchdogRetries = 0;
-    private int mOpeningWatchdogRetries = 0;
-    private long mLastStallRecordedMs = 0;
+    private volatile int mPtsWatchdogRetries = 0;
+    private volatile int mOpeningWatchdogRetries = 0;
+    private volatile long mLastStallRecordedMs = 0;
+    private AudioManager mAudioManager;
+    private AudioFocusRequest mAudioFocusRequest;
+    private volatile boolean mHasAudioFocus = false;
+    private volatile boolean mPausedByAudioFocus = false;
+    private volatile boolean mDuckedByAudioFocus = false;
+    private volatile boolean mNoisyReceiverRegistered = false;
+    private final Set<Integer> mInterceptedMediaKeys = new HashSet<>();
     private volatile int mLastFetchHttpStatus = 0;
     private final ExecutorService mSubtitleExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mVlcEngineExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService mVlcDisposeExecutor = Executors.newCachedThreadPool();
     private final ExecutorService mUpdaterExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mNetStatsExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService mNativeHttpExecutor = Executors.newFixedThreadPool(6);
     private final VodRangeProxy mVodRangeProxy = new VodRangeProxy();
     private volatile long mVlcTotalBytes = -1L;
     private volatile long mPrevStatsReadBytes = 0L;
@@ -248,9 +266,20 @@ public class MainActivity extends Activity {
             }
         }
 
+        static String redactSecrets(String raw) {
+            if (raw == null || raw.isEmpty()) return "";
+            String out = raw.replaceAll(
+                "(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|__hdrs|token|access_token|refresh_token|api_key|apikey|password|passwd|secret|sig)=)[^&\\s\"']+",
+                "$1[REDACTED]"
+            );
+            out = out.replaceAll("(?i)(\\bAuthorization\\b\\s*[:=]\\s*(?:Bearer|Basic)\\s+)[A-Za-z0-9._~+/=-]+", "$1[REDACTED]");
+            out = out.replaceAll("(?i)(\\bBearer\\s+)[A-Za-z0-9._~+/=-]{16,}", "$1[REDACTED]");
+            return out;
+        }
+
         public static void log(String tag, String msg) {
             final String safeTag = tag != null ? tag : "Web";
-            final String safeMsg = msg != null ? msg : "";
+            final String safeMsg = redactSecrets(msg);
             final String time;
             synchronized (SDF) {
                 time = SDF.format(new Date());
@@ -683,117 +712,34 @@ public class MainActivity extends Activity {
         }
 
         public String fetchUrlWithRequestHeaders(String urlStr, String userAgent, String referer, String extraHeadersJson) {
-            mLastFetchHttpStatus = 0;
-            if (!isAllowedHttpUrl(urlStr)) {
-                AppLogger.log("Security", "Blocked fetchUrlWithHeaders with disallowed scheme: " + urlStr);
-                mLastFetchHttpStatus = -1;
-                return "";
-            }
-            HttpURLConnection conn = null;
-            try {
-                AppLogger.log("Bridge", "Native fetchUrl starting for: " + urlStr);
-                URL url = new URL(urlStr.trim());
-                final String customHeadersOrigin = url.getProtocol() + "://" + url.getAuthority();
-                org.json.JSONObject extraHdrs = null;
-                if (extraHeadersJson != null && !extraHeadersJson.trim().isEmpty()) {
-                    try { extraHdrs = new org.json.JSONObject(extraHeadersJson); } catch (Exception ignored) {}
-                }
-                int code = -1;
-                for (int redirects = 0; redirects < 6; redirects++) {
-                    boolean sameOrigin = (url.getProtocol() + "://" + url.getAuthority()).equalsIgnoreCase(customHeadersOrigin);
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setConnectTimeout(12000);
-                    conn.setReadTimeout(18000);
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty()) ? userAgent : getDefaultHttpUserAgent());
-                    if (sameOrigin && referer != null && !referer.isEmpty()) {
-                        conn.setRequestProperty("Referer", referer);
-                    }
-                    if (sameOrigin && extraHdrs != null) {
-                        java.util.Iterator<String> keys = extraHdrs.keys();
-                        while (keys.hasNext()) {
-                            String k = keys.next();
-                            String v = extraHdrs.optString(k, "");
-                            if (k != null && !k.trim().isEmpty() && !v.isEmpty()) {
-                                String cleanK = k.replaceAll("[\\r\\n:]", "").trim();
-                                String cleanV = v.replaceAll("[\\r\\n]", "").trim();
-                                if (!cleanK.isEmpty() && !cleanV.isEmpty()) {
-                                    conn.setRequestProperty(cleanK, cleanV);
-                                }
-                            }
-                        }
-                    }
-                    conn.setRequestProperty("Accept", "*/*");
-                    conn.setRequestProperty("Accept-Encoding", "gzip");
+            NativeFetchResult res = fetchUrlInternal(urlStr, userAgent, referer, extraHeadersJson, 9500);
+            mLastFetchHttpStatus = res.status;
+            return res.body;
+        }
 
-                    code = conn.getResponseCode();
-                    mLastFetchHttpStatus = code;
-                    if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
-                            || code == 303 || code == 307 || code == 308) {
-                        String loc = conn.getHeaderField("Location");
-                        conn.disconnect();
-                        conn = null;
-                        if (loc == null || loc.isEmpty()) break;
-                        url = new URL(url, loc);
-                        if (!isAllowedHttpUrl(url.toString())) {
-                            AppLogger.log("Security", "Blocked redirect to disallowed URL: " + url);
-                            mLastFetchHttpStatus = -1;
-                            return "";
-                        }
-                        continue;
-                    }
-                    break;
-                }
-
-                if (conn != null && code >= 200 && code < 400) {
-                    java.io.PushbackInputStream pbStream = new java.io.PushbackInputStream(conn.getInputStream(), 2);
-                    byte[] magic = new byte[2];
-                    int readBytes = pbStream.read(magic);
-                    if (readBytes > 0) {
-                        pbStream.unread(magic, 0, readBytes);
-                    }
-                    InputStream inStream = pbStream;
-                    if (readBytes == 2 && (magic[0] & 0xFF) == 0x1F && (magic[1] & 0xFF) == 0x8B) {
-                        inStream = new java.util.zip.GZIPInputStream(pbStream);
-                    }
-                    StringBuilder sb = new StringBuilder();
-                    try (BufferedReader reader = new BufferedReader(new java.io.InputStreamReader(inStream, StandardCharsets.UTF_8))) {
-                        char[] buffer = new char[8192];
-                        int count;
-                        while ((count = reader.read(buffer)) != -1) {
-                            if (sb.length() + count > MAX_NATIVE_TEXT_RESPONSE_CHARS) {
-                                mLastFetchHttpStatus = -2;
-                                AppLogger.log("Security", "Native fetch response exceeded text limit: " + urlStr);
-                                return "";
-                            }
-                            sb.append(buffer, 0, count);
-                        }
-                    }
-                    conn.disconnect();
-                    conn = null;
-                    AppLogger.log("Bridge", "Native fetchUrl success (" + sb.length() + " chars) from: " + urlStr);
-                    return sb.toString();
-                } else {
-                    if (conn != null) {
-                        conn.disconnect();
-                        conn = null;
-                    }
-                    AppLogger.log("Bridge", "Native fetchUrl HTTP " + code + " from: " + urlStr);
-                    return "";
-                }
-            } catch (Exception e) {
-                if (mLastFetchHttpStatus == 0) mLastFetchHttpStatus = -1;
-                AppLogger.log("Bridge", "Native fetchUrl error: " + e.getMessage());
-                return "";
-            } finally {
-                if (conn != null) {
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                }
-            }
+        public void fetchUrlAsync(final String reqId, final String urlStr, final String userAgent, final String referer, final String extraHeadersJson, final int timeoutMs) {
+            mNativeHttpExecutor.execute(() -> {
+                NativeFetchResult res = fetchUrlInternal(urlStr, userAgent, referer, extraHeadersJson, timeoutMs);
+                dispatchAsyncBridgeResult(reqId, res.status, res.body);
+            });
         }
 
         public String parseXmltvToJson(String urlStr, String filterJson) {
             return EpgParser.parseXmltvFeedStreaming(urlStr, filterJson, getDefaultHttpUserAgent());
+        }
+
+        public void parseXmltvToJsonAsync(final String reqId, final String urlStr, final String filterJson) {
+            mNativeHttpExecutor.execute(() -> {
+                String json = "";
+                int status = 200;
+                try {
+                    json = EpgParser.parseXmltvFeedStreaming(urlStr, filterJson, getDefaultHttpUserAgent());
+                    if (json == null || json.isEmpty()) status = -1;
+                } catch (Exception e) {
+                    status = -1;
+                }
+                dispatchAsyncBridgeResult(reqId, status, json != null ? json : "");
+            });
         }
 
         public void vlcPlay(String streamUrl, String title, long startAtSec, String aspectMode) {
@@ -816,27 +762,53 @@ public class MainActivity extends Activity {
 
         public void setPlaybackKeepScreenOn(boolean active) {
             mJsPlaybackActive = active;
+            if (active) {
+                mJsMediaSessionLoaded = true;
+                mPausedByAudioFocus = false;
+                runOnUiThread(MainActivity.this::requestAppAudioFocus);
+            } else {
+                runOnUiThread(() -> {
+                    if (mWebView != null) {
+                        mWebView.evaluateJavascript(
+                            "try { Boolean(((typeof currentChannel !== 'undefined' && currentChannel) || (typeof activeStreamSession !== 'undefined' && activeStreamSession)) && !(document.getElementById('playerStageHost') && document.getElementById('playerStageHost').classList.contains('is-dock-dismissed'))); } catch(e) { false; }",
+                            val -> {
+                                boolean stillLoaded = "true".equals(val) || "\"true\"".equals(val);
+                                if (!mJsPlaybackActive) {
+                                    mJsMediaSessionLoaded = stillLoaded;
+                                }
+                                if (!stillLoaded && !mVlcActive && !mIsInPiP) {
+                                    abandonAppAudioFocus();
+                                }
+                            }
+                        );
+                    }
+                });
+            }
             setPlayerKeepScreenOn(active);
         }
 
         public void vlcSetVolume(int volume) {
             final int clamped = Math.max(0, Math.min(200, volume));
-            runOnUiThread(() -> {
-                mVlcVolume = clamped;
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
+            mVlcVolume = clamped;
+            final long seq = mVlcPlaySeq;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq == mVlcPlaySeq && player != null && !player.isReleased()) {
                     try {
-                        mVlcPlayer.setVolume(mVlcMuted ? 0 : clamped);
+                        player.setVolume(mVlcMuted ? 0 : clamped);
                     } catch (Exception ignored) {}
                 }
             });
         }
 
         public void vlcSetMute(boolean muted) {
-            runOnUiThread(() -> {
-                mVlcMuted = muted;
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
+            mVlcMuted = muted;
+            final long seq = mVlcPlaySeq;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq == mVlcPlaySeq && player != null && !player.isReleased()) {
                     try {
-                        mVlcPlayer.setVolume(muted ? 0 : mVlcVolume);
+                        player.setVolume(muted ? 0 : mVlcVolume);
                     } catch (Exception ignored) {}
                 }
             });
@@ -889,10 +861,12 @@ public class MainActivity extends Activity {
         }
 
         public boolean vlcSetAudioTrack(int trackId) {
-            runOnUiThread(() -> {
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
+            final long seq = mVlcPlaySeq;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq == mVlcPlaySeq && mVlcActive && player != null && !player.isReleased()) {
                     try {
-                        boolean res = mVlcPlayer.setAudioTrack(trackId);
+                        boolean res = player.setAudioTrack(trackId);
                         AppLogger.log("LibVLC", "Switched audio track to id=" + trackId + " (" + res + ")");
                         emitVlcTracksToJs(true);
                     } catch (Exception e) {
@@ -904,14 +878,19 @@ public class MainActivity extends Activity {
         }
 
         public boolean vlcSetSubtitleTrack(int trackId) {
-            runOnUiThread(() -> {
-                if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
+            final long seq = mVlcPlaySeq;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq == mVlcPlaySeq && mVlcActive && player != null && !player.isReleased()) {
                     try {
-                        if (trackId == -1 && mVlcPlayer.getSpuTrack() == -1) {
+                        if (trackId == -1 && player.getSpuTrack() == -1) {
                             emitVlcTracksToJs(true);
                             return;
                         }
-                        boolean res = mVlcPlayer.setSpuTrack(trackId);
+                        boolean res = player.setSpuTrack(trackId);
+                        if (res && mVlcSpuDelayMs != 0L) {
+                            try { player.setSpuDelay(mVlcSpuDelayMs * 1000L); } catch (Exception ignored) {}
+                        }
                         AppLogger.log("LibVLC", "Switched subtitle track to id=" + trackId + " (" + res + ")");
                         emitVlcTracksToJs(true);
                     } catch (Exception e) {
@@ -920,6 +899,28 @@ public class MainActivity extends Activity {
                 }
             });
             return true;
+        }
+
+        public boolean vlcSetSubtitleDelayMs(long delayMs) {
+            final long clamped = Math.max(-120000L, Math.min(120000L, delayMs));
+            mVlcSpuDelayMs = clamped;
+            final long seq = mVlcPlaySeq;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq == mVlcPlaySeq && mVlcActive && player != null && !player.isReleased()) {
+                    try {
+                        player.setSpuDelay(clamped * 1000L);
+                        AppLogger.log("LibVLC", "Applied subtitle sync offset: " + clamped + "ms");
+                    } catch (Exception e) {
+                        AppLogger.log("LibVLC", "setSpuDelay error: " + e.getMessage());
+                    }
+                }
+            });
+            return true;
+        }
+
+        public long vlcGetSubtitleDelayMs() {
+            return mVlcSpuDelayMs;
         }
 
         public void vlcAddSubtitle(String subUrl, boolean select) {
@@ -1019,6 +1020,161 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final class NativeFetchResult {
+        final int status;
+        final String body;
+        NativeFetchResult(int status, String body) {
+            this.status = status;
+            this.body = body != null ? body : "";
+        }
+    }
+
+    private void dispatchAsyncBridgeResult(final String reqId, final int status, final String body) {
+        if (mWebView == null || reqId == null) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("reqId", reqId);
+            payload.put("status", status);
+            payload.put("body", body != null ? body : "");
+            final String jsArg = payload.toString()
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029");
+            runOnUiThread(() -> {
+                if (mWebView != null) {
+                    mWebView.evaluateJavascript("if (window.__resolveNativeFetch) window.__resolveNativeFetch(" + jsArg + ");", null);
+                }
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private static void drainAndCloseStream(InputStream stream) {
+        if (stream == null) return;
+        try {
+            byte[] buf = new byte[4096];
+            int total = 0;
+            int n;
+            while (total < 65536 && (n = stream.read(buf)) != -1) {
+                total += n;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try { stream.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private NativeFetchResult fetchUrlInternal(String urlStr, String userAgent, String referer, String extraHeadersJson, int timeoutMs) {
+        if (!isAllowedHttpUrl(urlStr)) {
+            AppLogger.log("Security", "Blocked fetchUrlWithHeaders with disallowed scheme: " + urlStr);
+            return new NativeFetchResult(-1, "");
+        }
+        if (!isSafeResolvedHttpDestination(urlStr, urlStr)) {
+            AppLogger.log("Security", "Blocked fetchUrlWithHeaders SSRF/metadata destination: " + urlStr);
+            return new NativeFetchResult(-1, "");
+        }
+        final String initialUrlStr = urlStr.trim();
+        int clampedTimeout = (timeoutMs > 0) ? Math.max(2500, Math.min(18000, timeoutMs)) : 9500;
+        int connectTimeout = Math.min(clampedTimeout, 7500);
+        HttpURLConnection conn = null;
+        try {
+            AppLogger.log("Bridge", "Native fetchUrl starting for: " + urlStr);
+            URL url = new URL(urlStr.trim());
+            final String customHeadersOrigin = url.getProtocol() + "://" + url.getAuthority();
+            org.json.JSONObject extraHdrs = null;
+            if (extraHeadersJson != null && !extraHeadersJson.trim().isEmpty()) {
+                try { extraHdrs = new org.json.JSONObject(extraHeadersJson); } catch (Exception ignored) {}
+            }
+            int code = -1;
+            for (int redirects = 0; redirects < 6; redirects++) {
+                boolean sameOrigin = (url.getProtocol() + "://" + url.getAuthority()).equalsIgnoreCase(customHeadersOrigin);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(connectTimeout);
+                conn.setReadTimeout(clampedTimeout);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty()) ? userAgent : getDefaultHttpUserAgent());
+                if (sameOrigin && referer != null && !referer.isEmpty()) {
+                    conn.setRequestProperty("Referer", referer);
+                }
+                if (sameOrigin && extraHdrs != null) {
+                    java.util.Iterator<String> keys = extraHdrs.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        String v = extraHdrs.optString(k, "");
+                        if (k != null && !k.trim().isEmpty() && !v.isEmpty()) {
+                            String cleanK = k.replaceAll("[\\r\\n:]", "").trim();
+                            String cleanV = v.replaceAll("[\\r\\n]", "").trim();
+                            if (!cleanK.isEmpty() && !cleanV.isEmpty()) {
+                                conn.setRequestProperty(cleanK, cleanV);
+                            }
+                        }
+                    }
+                }
+                conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Accept-Encoding", "gzip");
+
+                code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    drainAndCloseStream(conn.getErrorStream());
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) break;
+                    url = new URL(url, loc);
+                    if (!isAllowedHttpUrl(url.toString()) || !isSafeResolvedHttpDestination(initialUrlStr, url.toString())) {
+                        AppLogger.log("Security", "Blocked redirect to disallowed/SSRF URL: " + url);
+                        return new NativeFetchResult(-1, "");
+                    }
+                    continue;
+                }
+                break;
+            }
+
+            if (conn != null && code >= 200 && code < 400) {
+                java.io.PushbackInputStream pbStream = new java.io.PushbackInputStream(conn.getInputStream(), 2);
+                byte[] magic = new byte[2];
+                int readBytes = pbStream.read(magic);
+                if (readBytes > 0) {
+                    pbStream.unread(magic, 0, readBytes);
+                }
+                InputStream inStream = pbStream;
+                if (readBytes == 2 && (magic[0] & 0xFF) == 0x1F && (magic[1] & 0xFF) == 0x8B) {
+                    inStream = new java.util.zip.GZIPInputStream(pbStream);
+                }
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(new java.io.InputStreamReader(inStream, StandardCharsets.UTF_8))) {
+                    char[] buffer = new char[8192];
+                    int count;
+                    while ((count = reader.read(buffer)) != -1) {
+                        if (sb.length() + count > MAX_NATIVE_TEXT_RESPONSE_CHARS) {
+                            AppLogger.log("Security", "Native fetch response exceeded text limit: " + urlStr);
+                            return new NativeFetchResult(-2, "");
+                        }
+                        sb.append(buffer, 0, count);
+                    }
+                }
+                conn.disconnect();
+                conn = null;
+                AppLogger.log("Bridge", "Native fetchUrl success (" + sb.length() + " chars) from: " + urlStr);
+                return new NativeFetchResult(code, sb.toString());
+            } else {
+                if (conn != null) {
+                    drainAndCloseStream(conn.getErrorStream());
+                    conn.disconnect();
+                    conn = null;
+                }
+                AppLogger.log("Bridge", "Native fetchUrl HTTP " + code + " from: " + urlStr);
+                return new NativeFetchResult(code, "");
+            }
+        } catch (Exception e) {
+            AppLogger.log("Bridge", "Native fetchUrl error: " + e.getMessage());
+            return new NativeFetchResult(-1, "");
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
     private static String generateBridgeToken() {
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
@@ -1084,7 +1240,9 @@ public class MainActivity extends Activity {
                 + "getLastFetchHttpStatus:function(){return n.getLastFetchHttpStatus(t);},"
                 + "fetchUrlWithHeaders:function(a,c,d){return n.fetchUrlWithHeaders(t,a,c,d);},"
                 + "fetchUrlWithRequestHeaders:function(a,c,d,e){return n.fetchUrlWithRequestHeaders(t,a,c,d,e);},"
+                + "fetchUrlAsync:function(a,c,d,e,f,g){return n.fetchUrlAsync(t,a,c,d,e,f,g);},"
                 + "parseXmltvToJson:function(a,c){return n.parseXmltvToJson(t,a,c);},"
+                + "parseXmltvToJsonAsync:function(a,c,d){return n.parseXmltvToJsonAsync(t,a,c,d);},"
                 + "vlcPlay:function(a,c,d,e){return n.vlcPlay(t,a,c,d,e);},"
                 + "vlcPlayWithProfile:function(a,c,d,e,f){return n.vlcPlayWithProfile(t,a,c,d,e,f);},"
                 + "vlcStop:function(){return n.vlcStop(t);},"
@@ -1096,6 +1254,8 @@ public class MainActivity extends Activity {
                 + "vlcSetRate:function(a){return n.vlcSetRate(t,a);},"
                 + "vlcSetAudioTrack:function(a){return n.vlcSetAudioTrack(t,a);},"
                 + "vlcSetSubtitleTrack:function(a){return n.vlcSetSubtitleTrack(t,a);},"
+                + "vlcSetSubtitleDelayMs:function(a){return n.vlcSetSubtitleDelayMs(t,a);},"
+                + "vlcGetSubtitleDelayMs:function(){return n.vlcGetSubtitleDelayMs(t);},"
                 + "vlcAddSubtitle:function(a,c){return n.vlcAddSubtitle(t,a,c);},"
                 + "vlcLoadSubtitleContent:function(a,c,d){return n.vlcLoadSubtitleContent(t,a,c,d);},"
                 + "vlcSetAspect:function(a){return n.vlcSetAspect(t,a);},"
@@ -1154,7 +1314,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface public int getLastFetchHttpStatus(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("getLastFetchHttpStatus"); return 0; } return mWebBridge.getLastFetchHttpStatus(); }
         @JavascriptInterface public String fetchUrlWithHeaders(String token, String urlStr, String userAgent, String referer) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("fetchUrlWithHeaders"); return ""; } return mWebBridge.fetchUrlWithHeaders(urlStr, userAgent, referer); }
         @JavascriptInterface public String fetchUrlWithRequestHeaders(String token, String urlStr, String userAgent, String referer, String extraHeadersJson) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("fetchUrlWithRequestHeaders"); return ""; } return mWebBridge.fetchUrlWithRequestHeaders(urlStr, userAgent, referer, extraHeadersJson); }
+        @JavascriptInterface public void fetchUrlAsync(String token, String reqId, String urlStr, String userAgent, String referer, String extraHeadersJson, int timeoutMs) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("fetchUrlAsync"); return; } mWebBridge.fetchUrlAsync(reqId, urlStr, userAgent, referer, extraHeadersJson, timeoutMs); }
         @JavascriptInterface public String parseXmltvToJson(String token, String urlStr, String filterJson) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("parseXmltvToJson"); return ""; } return mWebBridge.parseXmltvToJson(urlStr, filterJson); }
+        @JavascriptInterface public void parseXmltvToJsonAsync(String token, String reqId, String urlStr, String filterJson) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("parseXmltvToJsonAsync"); return; } mWebBridge.parseXmltvToJsonAsync(reqId, urlStr, filterJson); }
         @JavascriptInterface public void vlcPlay(String token, String streamUrl, String title, long startAtSec, String aspectMode) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcPlay"); return; } mWebBridge.vlcPlay(streamUrl, title, startAtSec, aspectMode); }
         @JavascriptInterface public void vlcPlayWithProfile(String token, String streamUrl, String title, long startAtSec, String aspectMode, String bufferProfile) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcPlayWithProfile"); return; } mWebBridge.vlcPlayWithProfile(streamUrl, title, startAtSec, aspectMode, bufferProfile); }
         @JavascriptInterface public void vlcStop(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcStop"); return; } mWebBridge.vlcStop(); }
@@ -1166,6 +1328,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void vlcSetRate(String token, float rate) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetRate"); return; } mWebBridge.vlcSetRate(rate); }
         @JavascriptInterface public boolean vlcSetAudioTrack(String token, int trackId) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetAudioTrack"); return false; } return mWebBridge.vlcSetAudioTrack(trackId); }
         @JavascriptInterface public boolean vlcSetSubtitleTrack(String token, int trackId) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetSubtitleTrack"); return false; } return mWebBridge.vlcSetSubtitleTrack(trackId); }
+        @JavascriptInterface public boolean vlcSetSubtitleDelayMs(String token, long delayMs) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetSubtitleDelayMs"); return false; } return mWebBridge.vlcSetSubtitleDelayMs(delayMs); }
+        @JavascriptInterface public long vlcGetSubtitleDelayMs(String token) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcGetSubtitleDelayMs"); return 0L; } return mWebBridge.vlcGetSubtitleDelayMs(); }
         @JavascriptInterface public void vlcAddSubtitle(String token, String subUrl, boolean select) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcAddSubtitle"); return; } mWebBridge.vlcAddSubtitle(subUrl, select); }
         @JavascriptInterface public void vlcLoadSubtitleContent(String token, String content, String filename, boolean select) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcLoadSubtitleContent"); return; } mWebBridge.vlcLoadSubtitleContent(content, filename, select); }
         @JavascriptInterface public void vlcSetAspect(String token, String aspect) { if (!isValidBridgeToken(token)) { logUnauthorizedBridgeCall("vlcSetAspect"); return; } mWebBridge.vlcSetAspect(aspect); }
@@ -1192,6 +1356,71 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static String normalizeHostLiteral(String rawHost) {
+        if (rawHost == null) return "";
+        String h = rawHost.trim().toLowerCase(Locale.US);
+        if (h.startsWith("[") && h.endsWith("]") && h.length() >= 2) {
+            h = h.substring(1, h.length() - 1);
+        }
+        int zoneIdx = h.indexOf('%');
+        if (zoneIdx >= 0) h = h.substring(0, zoneIdx);
+        return h;
+    }
+
+    private static boolean isBlockedMetadataHostLiteral(String host) {
+        String h = normalizeHostLiteral(host);
+        if (h.isEmpty()) return true;
+        return "169.254.169.254".equals(h)
+            || h.startsWith("169.254.")
+            || "fd00:ec2::254".equals(h)
+            || "metadata.google.internal".equals(h)
+            || "metadata.goog".equals(h)
+            || "metadata.azure.internal".equals(h);
+    }
+
+    private static boolean isLoopbackHostOrLiteral(String host) {
+        String h = normalizeHostLiteral(host);
+        if ("localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h)) return true;
+        try {
+            java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(h);
+            for (java.net.InetAddress addr : addrs) {
+                if (addr.isLoopbackAddress()) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    /**
+     * Validates DNS-resolved IP addresses to block cloud metadata / link-local endpoints (169.254/16, fe80::/10)
+     * and prevents external URLs from redirecting onto loopback (127.0.0.1 / ::1), while preserving
+     * user-approved BYOC LAN access (192.168/16, 10/8) and direct local endpoints (e.g. TorrServe).
+     */
+    static boolean isSafeResolvedHttpDestination(String initialUrl, String targetUrl) {
+        if (!isAllowedHttpUrl(targetUrl)) return false;
+        try {
+            String targetHost = normalizeHostLiteral(Uri.parse(targetUrl.trim()).getHost());
+            if (isBlockedMetadataHostLiteral(targetHost)) return false;
+            boolean initialLoopback = false;
+            if (initialUrl != null && !initialUrl.trim().isEmpty()) {
+                String initHost = normalizeHostLiteral(Uri.parse(initialUrl.trim()).getHost());
+                initialLoopback = isLoopbackHostOrLiteral(initHost);
+            }
+            java.net.InetAddress[] resolved = java.net.InetAddress.getAllByName(targetHost);
+            if (resolved == null || resolved.length == 0) return false;
+            for (java.net.InetAddress addr : resolved) {
+                if (addr.isLinkLocalAddress() || addr.isAnyLocalAddress() || addr.isMulticastAddress()) {
+                    return false;
+                }
+                if (!initialLoopback && addr.isLoopbackAddress()) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     static boolean isAllowedHttpUrl(String rawUrl) {
         if (rawUrl == null) return false;
         String trimmed = rawUrl.trim();
@@ -1201,7 +1430,11 @@ public class MainActivity extends Activity {
             String scheme = uri.getScheme();
             if (scheme == null) return false;
             String lower = scheme.toLowerCase(Locale.US);
-            return ("http".equals(lower) || "https".equals(lower)) && uri.getHost() != null && !uri.getHost().trim().isEmpty();
+            String host = uri.getHost();
+            return ("http".equals(lower) || "https".equals(lower))
+                && host != null
+                && !host.trim().isEmpty()
+                && !isBlockedMetadataHostLiteral(host);
         } catch (Exception e) {
             return false;
         }
@@ -1232,9 +1465,11 @@ public class MainActivity extends Activity {
                 return;
             }
             long now = System.currentTimeMillis();
-            long stallTimeoutMs = (mLastVlcIsSeekable || isVodBufferProfile(mLastVlcBufferProfile))
-                ? PTS_STALL_TIMEOUT_VOD_MS
-                : PTS_STALL_TIMEOUT_MS;
+            long stallTimeoutMs = "vod-shield".equals(mLastVlcBufferProfile)
+                ? 26000L
+                : ((mLastVlcIsSeekable || isVodBufferProfile(mLastVlcBufferProfile))
+                    ? PTS_STALL_TIMEOUT_VOD_MS
+                    : PTS_STALL_TIMEOUT_MS);
             if (mLastPtsWallMs > 0 && (now - mLastPtsWallMs) > stallTimeoutMs) {
                 long stalledMs = now - mLastPtsWallMs;
                 mLastPtsWallMs = now;
@@ -1252,6 +1487,14 @@ public class MainActivity extends Activity {
                 } else {
                     AppLogger.log("LibVLC-Watchdog", "PTS remained stalled after 3 auto-reconnects");
                     stopPtsWatchdog();
+                    mVlcIsPlaying = false;
+                    mVodRangeProxy.closeActiveSession();
+                    mVlcEngineExecutor.execute(() -> {
+                        final MediaPlayer p = mVlcPlayer;
+                        if (p != null && !p.isReleased()) {
+                            try { p.stop(); } catch (Exception ignored) {}
+                        }
+                    });
                     setPlayerKeepScreenOn(false);
                     emitVlcJsEvent("error", 0, 0, true);
                     return;
@@ -1269,7 +1512,9 @@ public class MainActivity extends Activity {
             }
             if (mOpeningWatchdogRetries < 1) {
                 mOpeningWatchdogRetries++;
-                if ("fast-zap".equals(mLastVlcBufferProfile)) {
+                if ("vod".equals(mLastVlcBufferProfile)) {
+                    mLastVlcBufferProfile = "vod-shield";
+                } else if ("fast-zap".equals(mLastVlcBufferProfile)) {
                     mLastVlcBufferProfile = "jitter-shield";
                 }
                 AppLogger.log("LibVLC-Watchdog", "Initial Opening timeout (profile=" + mLastVlcBufferProfile + "), retrying");
@@ -1309,16 +1554,64 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         if (now - mLastStallRecordedMs < STALL_COOLDOWN_MS) return;
         mLastStallRecordedMs = now;
-        mVlcStallTimestamps.add(now);
-        for (int i = mVlcStallTimestamps.size() - 1; i >= 0; i--) {
-            if (now - mVlcStallTimestamps.get(i) > 60000L) {
-                mVlcStallTimestamps.remove(i);
+        synchronized (mVlcStallTimestamps) {
+            mVlcStallTimestamps.add(now);
+            for (int i = mVlcStallTimestamps.size() - 1; i >= 0; i--) {
+                if (now - mVlcStallTimestamps.get(i) > 60000L) {
+                    mVlcStallTimestamps.remove(i);
+                }
+            }
+            if ("fast-zap".equals(mLastVlcBufferProfile) && mVlcStallTimestamps.size() >= 2) {
+                mLastVlcBufferProfile = "jitter-shield";
+                AppLogger.log("LibVLC", "Escalating buffer profile to jitter-shield (>=2 stalls in 60s)");
             }
         }
-        if ("fast-zap".equals(mLastVlcBufferProfile) && mVlcStallTimestamps.size() >= 2) {
-            mLastVlcBufferProfile = "jitter-shield";
-            AppLogger.log("LibVLC", "Escalating buffer profile to jitter-shield (>=2 stalls in 60s)");
+    }
+
+    private void recreateVlcTextureView() {
+        if (mVlcContainer == null) return;
+        TextureView oldTex = mVlcTextureView;
+        TextureView freshTex = new TextureView(this);
+        freshTex.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
+        ));
+        freshTex.setKeepScreenOn(mVlcActive);
+        freshTex.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int w = right - left;
+            int h = bottom - top;
+            if (w > 0 && h > 0 && (w != (oldRight - oldLeft) || h != (oldBottom - oldTop))) {
+                applyVlcAspectLayout();
+            }
+        });
+        mVlcTextureView = freshTex;
+        if (oldTex != null && oldTex.getParent() == mVlcContainer) {
+            mVlcContainer.removeView(oldTex);
         }
+        mVlcContainer.addView(freshTex, 0);
+    }
+
+    private void detachingDisposeCurrentPlayer() {
+        final MediaPlayer stalePlayer = mVlcPlayer;
+        mVlcPlayer = null;
+        if (stalePlayer == null) return;
+        try {
+            stalePlayer.setEventListener(null);
+        } catch (Exception ignored) {}
+        recreateVlcTextureView();
+        mVlcDisposeExecutor.execute(() -> {
+            try {
+                if (!stalePlayer.isReleased()) {
+                    try { stalePlayer.stop(); } catch (Exception ignored) {}
+                    try {
+                        IVLCVout vout = stalePlayer.getVLCVout();
+                        if (vout != null && vout.areViewsAttached()) {
+                            vout.detachViews();
+                        }
+                    } catch (Exception ignored) {}
+                    try { stalePlayer.release(); } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {}
+        });
     }
 
     private void ensureVlcPlayer() {
@@ -1335,9 +1628,10 @@ public class MainActivity extends Activity {
             AppLogger.log("LibVLC", "Initialized native LibVLC engine: " + LibVLC.version());
         }
         if (mVlcPlayer == null) {
-            mVlcPlayer = new MediaPlayer(mLibVlc);
-            mVlcPlayer.setEventListener(event -> {
-                if (mVlcPlayer == null || mVlcPlayer.isReleased()) return;
+            final MediaPlayer player = new MediaPlayer(mLibVlc);
+            mVlcPlayer = player;
+            player.setEventListener(event -> {
+                if (player != mVlcPlayer || player.isReleased()) return;
                 switch (event.type) {
                     case MediaPlayer.Event.Opening:
                         startOpeningWatchdog();
@@ -1345,33 +1639,37 @@ public class MainActivity extends Activity {
                         break;
                     case MediaPlayer.Event.Buffering:
                         float bufPct = event.getBuffering();
-                        if (bufPct >= 0f && Math.abs(bufPct - mLastBufferingPct) >= 1f) {
+                        if (bufPct >= 0f && Math.abs(bufPct - mLastBufferingPct) >= 0.25f) {
                             mLastBufferingPct = bufPct;
                             // Reset PTS stall clock while network buffering makes active progress
                             mLastPtsWallMs = System.currentTimeMillis();
                         }
-                        if (mVlcIsPlaying && mLastPtsMs > 0 && bufPct < 100f && !"vod".equals(mLastVlcBufferProfile)) {
+                        if (mVlcIsPlaying && mLastPtsMs > 0 && bufPct < 100f && !isVodBufferProfile(mLastVlcBufferProfile)) {
                             recordVlcStallAndMaybeEscalate();
                         }
-                        emitVlcJsEvent("buffering", Math.round(bufPct), mVlcPlayer.getLength(), !mVlcPlayer.isPlaying());
+                        emitVlcJsEvent("buffering", Math.round(bufPct), player.getLength(), !player.isPlaying());
                         break;
                     case MediaPlayer.Event.Playing:
                         mVlcIsPlaying = true;
                         mOpeningWatchdogRetries = 0;
+                        mPausedByAudioFocus = false;
                         mLastBufferingPct = -1f;
                         stopOpeningWatchdog();
-                        long totalLen = mVlcPlayer.getLength();
-                        mLastVlcIsSeekable = mVlcPlayer.isSeekable() || totalLen > 0;
-                        mLastPtsMs = mVlcPlayer.getTime();
+                        long totalLen = player.getLength();
+                        mLastVlcIsSeekable = player.isSeekable() || totalLen > 0;
+                        mLastPtsMs = player.getTime();
                         mLastPtsWallMs = System.currentTimeMillis();
+                        mPlaybackStableSinceMs = mLastPtsWallMs;
+                        final int targetVol = mVlcMuted ? 0 : (mDuckedByAudioFocus ? Math.max(10, Math.round(mVlcVolume * 0.25f)) : mVlcVolume);
                         try {
-                            mVlcPlayer.setVolume(mVlcMuted ? 0 : mVlcVolume);
+                            player.setVolume(targetVol);
                         } catch (Exception ignored) {}
+                        runOnUiThread(this::requestAppAudioFocus);
                         setPlayerKeepScreenOn(true);
                         startPtsWatchdog();
-                        if (mPendingStartSeekMs > 2000L && mLastVlcIsSeekable
+                        if (mPendingStartSeekMs > 20000L && mLastVlcIsSeekable
                                 && (totalLen <= 0 || mPendingStartSeekMs < totalLen - 3000L)
-                                && (mLastPtsMs < 0 || mLastPtsMs < mPendingStartSeekMs - 8000L)
+                                && (mLastPtsMs < 0 || mLastPtsMs < mPendingStartSeekMs - 12000L)
                                 && !mAppliedStartSeekForSeq) {
                             mAppliedStartSeekForSeq = true;
                             final long targetSeekMs = mPendingStartSeekMs;
@@ -1397,7 +1695,7 @@ public class MainActivity extends Activity {
                         stopOpeningWatchdog();
                         stopPtsWatchdog();
                         setPlayerKeepScreenOn(false);
-                        emitVlcJsEvent("paused", mVlcPlayer.getTime(), mVlcPlayer.getLength(), true);
+                        emitVlcJsEvent("paused", player.getTime(), player.getLength(), true);
                         break;
                     case MediaPlayer.Event.EndReached:
                     case MediaPlayer.Event.Stopped:
@@ -1405,7 +1703,7 @@ public class MainActivity extends Activity {
                         stopOpeningWatchdog();
                         stopPtsWatchdog();
                         setPlayerKeepScreenOn(false);
-                        emitVlcJsEvent(event.type == MediaPlayer.Event.EndReached ? "ended" : "stopped", mVlcPlayer.getTime(), mVlcPlayer.getLength(), true);
+                        emitVlcJsEvent(event.type == MediaPlayer.Event.EndReached ? "ended" : "stopped", player.getTime(), player.getLength(), true);
                         break;
                     case MediaPlayer.Event.EncounteredError:
                         mVlcIsPlaying = false;
@@ -1430,13 +1728,19 @@ public class MainActivity extends Activity {
                         break;
                     case MediaPlayer.Event.TimeChanged:
                         long curPts = event.getTimeChanged();
-                        if (curPts <= 0) curPts = mVlcPlayer.getTime();
-                        long totalLenTc = mVlcPlayer.getLength();
+                        if (curPts <= 0) curPts = player.getTime();
+                        long totalLenTc = player.getLength();
                         if (totalLenTc > 0) mLastVlcIsSeekable = true;
+                        long nowTc = System.currentTimeMillis();
                         if (curPts != mLastPtsMs && curPts >= 0) {
                             mLastPtsMs = curPts;
-                            mLastPtsWallMs = System.currentTimeMillis();
-                            mPtsWatchdogRetries = 0;
+                            mLastPtsWallMs = nowTc;
+                            if (curPts > 10000L) {
+                                mLastVlcStartSec = curPts / 1000L;
+                            }
+                            if (mPlaybackStableSinceMs > 0L && (nowTc - mPlaybackStableSinceMs) >= 8000L) {
+                                mPtsWatchdogRetries = 0;
+                            }
                         }
                         if (mPendingStartSeekMs > 2000L) {
                             maybeRetryPendingStartSeek(curPts, totalLenTc);
@@ -1447,12 +1751,12 @@ public class MainActivity extends Activity {
                         }
                         if (nowT - mVlcLastProgressEmitMs >= 250) {
                             mVlcLastProgressEmitMs = nowT;
-                            emitVlcJsEvent("progress", curPts, totalLenTc, !mVlcPlayer.isPlaying());
+                            emitVlcJsEvent("progress", curPts, totalLenTc, !player.isPlaying());
                         }
                         break;
                     case MediaPlayer.Event.LengthChanged:
-                        long lenChangedMs = mVlcPlayer.getLength();
-                        long curPtsLen = mVlcPlayer.getTime();
+                        long lenChangedMs = player.getLength();
+                        long curPtsLen = player.getTime();
                         if (lenChangedMs > 0) mLastVlcIsSeekable = true;
                         if (mChaptersEmittedForSeq != mVlcPlaySeq) {
                             emitVlcChaptersToJs(mVlcPlaySeq, lenChangedMs);
@@ -1461,7 +1765,7 @@ public class MainActivity extends Activity {
                             maybeRetryPendingStartSeek(curPtsLen, lenChangedMs);
                         }
                         mVlcLastProgressEmitMs = System.currentTimeMillis();
-                        emitVlcJsEvent("progress", curPtsLen, lenChangedMs, !mVlcPlayer.isPlaying());
+                        emitVlcJsEvent("progress", curPtsLen, lenChangedMs, !player.isPlaying());
                         break;
                     default:
                         break;
@@ -1488,10 +1792,6 @@ public class MainActivity extends Activity {
                 mVlcSarDen = sarDen > 0 ? sarDen : 1;
                 runOnUiThread(this::applyVlcAspectLayout);
             });
-            try {
-                mVlcPlayer.setAspectRatio(null);
-                mVlcPlayer.setScale(0f);
-            } catch (Exception ignored) {}
         }
     }
 
@@ -1575,6 +1875,8 @@ public class MainActivity extends Activity {
                     payload.put("totalBytes", totalBytes);
                     payload.put("downloadedPct", downloadedPct);
                     payload.put("bufferPct", bufPct);
+                    payload.put("reconnecting", mPtsWatchdogRetries > 0 || mOpeningWatchdogRetries > 0);
+                    payload.put("buffering", !mVlcIsPlaying || (mLastBufferingPct >= 0f && mLastBufferingPct < 100f));
                     payload.put("engine", "libvlc");
                     final String json = payload.toString();
                     runOnUiThread(() -> {
@@ -1598,9 +1900,15 @@ public class MainActivity extends Activity {
     }
 
     private void probeVlcContentLengthAsync(final long playSeq, final String cleanUrl, final String userAgent, final String referer) {
+        probeVlcContentLengthAsync(playSeq, cleanUrl, userAgent, referer, null);
+    }
+
+    private void probeVlcContentLengthAsync(final long playSeq, final String cleanUrl, final String userAgent, final String referer, final String extraHeadersJson) {
         if (cleanUrl == null || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) return;
         String lower = cleanUrl.toLowerCase(Locale.US);
         if (lower.contains(".m3u8") || lower.contains(".mpd")) return;
+        final String initialOrigin = VodRangeProxy.extractOriginKey(cleanUrl);
+        final Map<String, String> extraHeaders = VodRangeProxy.parseSanitizedExtraHeaders(extraHeadersJson);
         mNetStatsExecutor.execute(() -> {
             if (playSeq != mVlcPlaySeq || !mVlcActive) return;
             HttpURLConnection conn = null;
@@ -1608,17 +1916,34 @@ public class MainActivity extends Activity {
                 String cur = cleanUrl;
                 for (int hop = 0; hop < 4; hop++) {
                     if (playSeq != mVlcPlaySeq || !mVlcActive) return;
+                    String curOrigin = VodRangeProxy.extractOriginKey(cur);
+                    boolean sameOrigin = (initialOrigin != null && initialOrigin.equals(curOrigin));
+                    boolean presigned = VodRangeProxy.isPresignedStorageUrl(cur);
                     conn = (HttpURLConnection) new URL(cur).openConnection();
                     conn.setRequestMethod("GET");
                     conn.setInstanceFollowRedirects(false);
                     conn.setConnectTimeout(6000);
                     conn.setReadTimeout(6000);
                     conn.setRequestProperty("Range", "bytes=0-0");
-                    if (userAgent != null && !userAgent.isEmpty()) conn.setRequestProperty("User-Agent", userAgent);
-                    if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
+                    String effectiveUa = (userAgent != null && !userAgent.isEmpty()) ? userAgent : extraHeaders.get("User-Agent");
+                    if (effectiveUa != null && !effectiveUa.isEmpty()) {
+                        conn.setRequestProperty("User-Agent", effectiveUa);
+                    }
+                    if (sameOrigin) {
+                        for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                            String k = entry.getKey();
+                            if ("User-Agent".equalsIgnoreCase(k)) continue;
+                            if ("Referer".equalsIgnoreCase(k) && presigned) continue;
+                            conn.setRequestProperty(k, entry.getValue());
+                        }
+                        if (referer != null && !referer.isEmpty() && !presigned) {
+                            conn.setRequestProperty("Referer", referer);
+                        }
+                    }
                     int code = conn.getResponseCode();
                     if (code >= 300 && code < 400) {
                         String loc = conn.getHeaderField("Location");
+                        drainAndCloseStream(conn.getErrorStream());
                         conn.disconnect();
                         conn = null;
                         if (loc == null || loc.isEmpty()) return;
@@ -1641,8 +1966,10 @@ public class MainActivity extends Activity {
                         }
                     }
                     if (total <= 0L && code == 200) {
-                        long len = conn.getContentLengthLong();
+                        long len = HttpProxyHelper.getContentLengthSafe(conn);
                         if (len > 4096L) total = len;
+                    } else if (code < 200 || code >= 400) {
+                        drainAndCloseStream(conn.getErrorStream());
                     }
                     if (total > 0L && playSeq == mVlcPlaySeq && mVlcActive) {
                         mVlcTotalBytes = total;
@@ -1664,7 +1991,9 @@ public class MainActivity extends Activity {
         mOpeningWatchdogRetries = 0;
         mLastStallRecordedMs = 0;
         mLastVlcIsSeekable = false;
-        mVlcStallTimestamps.clear();
+        synchronized (mVlcStallTimestamps) {
+            mVlcStallTimestamps.clear();
+        }
         startVlcPlaybackInternal(rawUrl, title, startAtSec, aspectMode, false, bufferProfile);
     }
 
@@ -1673,11 +2002,16 @@ public class MainActivity extends Activity {
         final long playSeq = ++mVlcPlaySeq;
         mSubtitleLoadSeq++;
         try {
+            // Detach any prior player onto mVlcDisposeExecutor so a stalled HTTP/HLS socket in stop() never blocks UI or mVlcEngineExecutor
+            if (mVlcPlayer != null) {
+                detachingDisposeCurrentPlayer();
+            }
             ensureVlcPlayer();
             stopPtsWatchdog();
             stopOpeningWatchdog();
             mVlcActive = true;
             mVlcIsPlaying = false;
+            mVlcSpuDelayMs = 0L;
             mPendingStartSeekMs = (startAtSec > 2) ? (startAtSec * 1000L) : 0L;
             mAppliedStartSeekForSeq = false;
             mSeekVerifyRetriesForSeq = 0;
@@ -1685,6 +2019,7 @@ public class MainActivity extends Activity {
             mChapterPollRetriesForSeq = 0;
             mLastPtsMs = -1;
             mLastPtsWallMs = 0;
+            mPlaybackStableSinceMs = 0;
             mLastBufferingPct = -1f;
             mVlcTotalBytes = -1L;
             mPrevStatsReadBytes = 0L;
@@ -1733,34 +2068,40 @@ public class MainActivity extends Activity {
                 : "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
             final boolean isPresignedCloudStorage = cleanUrl.contains("X-Amz-Signature=") || cleanUrl.contains("r2.cloudflarestorage.com");
             final String finalRef = isPresignedCloudStorage ? null : customRef;
+            String sanitizedCustomHdrs = customHdrs;
+            if ((skipReferer || isPresignedCloudStorage) && customHdrs != null && !customHdrs.isEmpty()) {
+                try {
+                    JSONObject hdrStrip = new JSONObject(customHdrs);
+                    hdrStrip.remove("Referer");
+                    hdrStrip.remove("referer");
+                    sanitizedCustomHdrs = hdrStrip.toString();
+                } catch (Exception ignored) {}
+            }
+            final String finalCustomHdrs = sanitizedCustomHdrs;
             final String safeTitle = mLastVlcTitle;
 
             mVlcVideoW = 0;
             mVlcVideoH = 0;
             mVlcSarNum = 1;
             mVlcSarDen = 1;
-            if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
-                try {
-                    mVlcPlayer.setAspectRatio(null);
-                    mVlcPlayer.setScale(0f);
-                } catch (Exception ignored) {}
-            }
             mVodRangeProxy.closeActiveSession();
+            requestAppAudioFocus();
             startOpeningWatchdog();
             startNetStatsTicker();
 
+            final MediaPlayer targetPlayer = mVlcPlayer;
             mVlcEngineExecutor.execute(() -> {
-                final MediaPlayer player = mVlcPlayer;
                 final LibVLC libVlc = mLibVlc;
-                if (playSeq != mVlcPlaySeq || !mVlcActive || player == null || player.isReleased() || libVlc == null) {
+                if (playSeq != mVlcPlaySeq || !mVlcActive || targetPlayer == null || targetPlayer != mVlcPlayer || targetPlayer.isReleased() || libVlc == null) {
                     return;
                 }
                 try {
-                    if (player.isPlaying()) {
-                        // Blocking native stop() runs on background thread so the UI thread never ANRs
-                        player.stop();
-                    }
-                    if (playSeq != mVlcPlaySeq || !mVlcActive || player.isReleased()) {
+                    // Blocking native stop() of any previous session already offloaded to mVlcDisposeExecutor
+                    try {
+                        targetPlayer.setAspectRatio(null);
+                        targetPlayer.setScale(0f);
+                    } catch (Exception ignored) {}
+                    if (playSeq != mVlcPlaySeq || !mVlcActive || targetPlayer != mVlcPlayer || targetPlayer.isReleased()) {
                         return;
                     }
                     String playbackUri = cleanUrl;
@@ -1770,20 +2111,20 @@ public class MainActivity extends Activity {
                         && !cleanLower.contains(".m3u8")
                         && !cleanLower.contains(".mpd");
                     if (isHttpVod) {
-                        VodRangeProxy.ProbeResult probe = VodRangeProxy.probeRangeSupport(cleanUrl, finalUa, finalRef);
+                        VodRangeProxy.ProbeResult probe = VodRangeProxy.probeRangeSupport(cleanUrl, finalUa, finalRef, finalCustomHdrs);
                         if (playSeq != mVlcPlaySeq || !mVlcActive) return;
                         if (probe.totalBytes > 0L) {
                             mVlcTotalBytes = probe.totalBytes;
                         }
                         if (probe.supportsRanges && mVodRangeProxy.ensureStarted()) {
-                            mVodRangeProxy.openSession(playSeq, cleanUrl, probe.resolvedUrl, finalUa, finalRef, probe.totalBytes);
+                            mVodRangeProxy.openSession(playSeq, cleanUrl, probe.resolvedUrl, finalUa, finalRef, finalCustomHdrs, probe.totalBytes);
                             playbackUri = mVodRangeProxy.buildLocalStreamUrl(playSeq);
                             AppLogger.log("VodProxy", "Chunked 4 MiB range proxy active (size=" + probe.totalBytes + " bytes)");
                         } else if (probe.resolvedUrl != null && !probe.resolvedUrl.isEmpty()) {
                             playbackUri = probe.resolvedUrl;
                         }
                     } else if (!"vod".equals(effectiveProfile) && !"vod-shield".equals(effectiveProfile)) {
-                        probeVlcContentLengthAsync(playSeq, cleanUrl, finalUa, finalRef);
+                        probeVlcContentLengthAsync(playSeq, cleanUrl, finalUa, finalRef, finalCustomHdrs);
                     }
                     Media media;
                     synchronized (mVlcMediaLock) {
@@ -1795,17 +2136,27 @@ public class MainActivity extends Activity {
                         media = new Media(libVlc, Uri.parse(playbackUri));
                         media.setHWDecoderEnabled(true, false);
                         if ("vod-shield".equals(effectiveProfile)) {
-                            media.addOption(":network-caching=12000");
-                            media.addOption(":file-caching=3500");
-                            media.addOption(":prefetch-buffer-size=65536");
-                            media.addOption(":prefetch-read-size=1048576");
-                            media.addOption(":prefetch-seek-threshold=2097152");
+                            if (isHttpVod) {
+                                media.addOption(":network-caching=12000");
+                                media.addOption(":file-caching=3500");
+                                media.addOption(":prefetch-buffer-size=65536");
+                                media.addOption(":prefetch-read-size=1048576");
+                                media.addOption(":prefetch-seek-threshold=2097152");
+                            } else {
+                                media.addOption(":network-caching=5000");
+                                media.addOption(":live-caching=3500");
+                                media.addOption(":file-caching=2500");
+                            }
                         } else if ("vod".equals(effectiveProfile)) {
                             media.addOption(":network-caching=6000");
                             media.addOption(":file-caching=2500");
-                            media.addOption(":prefetch-buffer-size=49152");
-                            media.addOption(":prefetch-read-size=524288");
-                            media.addOption(":prefetch-seek-threshold=1048576");
+                            if (isHttpVod) {
+                                media.addOption(":prefetch-buffer-size=49152");
+                                media.addOption(":prefetch-read-size=524288");
+                                media.addOption(":prefetch-seek-threshold=1048576");
+                            } else {
+                                media.addOption(":live-caching=2500");
+                            }
                         } else if ("jitter-shield".equals(effectiveProfile)) {
                             media.addOption(":network-caching=2000");
                             media.addOption(":live-caching=1800");
@@ -1823,13 +2174,13 @@ public class MainActivity extends Activity {
                         }
                         mCurrentVlcMedia = media;
                     }
-                    if (playSeq != mVlcPlaySeq || !mVlcActive || player.isReleased()) return;
-                    player.setMedia(media);
+                    if (playSeq != mVlcPlaySeq || !mVlcActive || targetPlayer != mVlcPlayer || targetPlayer.isReleased()) return;
+                    targetPlayer.setMedia(media);
                     try {
-                        player.setVolume(mVlcMuted ? 0 : mVlcVolume);
+                        targetPlayer.setVolume(mVlcMuted ? 0 : mVlcVolume);
                     } catch (Exception ignored) {}
-                    if (playSeq != mVlcPlaySeq || !mVlcActive || player.isReleased()) return;
-                    player.play();
+                    if (playSeq != mVlcPlaySeq || !mVlcActive || targetPlayer != mVlcPlayer || targetPlayer.isReleased()) return;
+                    targetPlayer.play();
                     runOnUiThread(() -> {
                         if (playSeq == mVlcPlaySeq && mVlcActive) {
                             startOpeningWatchdog();
@@ -1868,6 +2219,9 @@ public class MainActivity extends Activity {
         mPtsWatchdogRetries = 0;
         mOpeningWatchdogRetries = 0;
         mLastStallRecordedMs = 0;
+        synchronized (mVlcStallTimestamps) {
+            mVlcStallTimestamps.clear();
+        }
         mLastVlcIsSeekable = false;
         mLastPtsMs = -1;
         mLastPtsWallMs = 0;
@@ -1883,6 +2237,9 @@ public class MainActivity extends Activity {
         stopOpeningWatchdog();
         stopPtsWatchdog();
         setPlayerKeepScreenOn(false);
+        if (!mJsPlaybackActive && !mJsMediaSessionLoaded && !mIsInPiP) {
+            abandonAppAudioFocus();
+        }
         if (mVlcContainer != null) {
             mVlcContainer.setVisibility(View.GONE);
         }
@@ -1890,27 +2247,8 @@ public class MainActivity extends Activity {
             mWebView.setVisibility(View.VISIBLE);
             mWebView.setBackgroundColor(Color.parseColor("#0A0B10"));
         }
+        detachingDisposeCurrentPlayer();
         mVlcEngineExecutor.execute(() -> {
-            final MediaPlayer player = mVlcPlayer;
-            if (player != null && !player.isReleased()) {
-                try {
-                    player.stop();
-                } catch (Exception e) {
-                    AppLogger.log("LibVLC", "stopVlcPlayback error: " + e.getMessage());
-                }
-                if (stopSeq == mVlcPlaySeq && !mVlcActive) {
-                    runOnUiThread(() -> {
-                        if (stopSeq == mVlcPlaySeq && !mVlcActive && mVlcPlayer != null && !mVlcPlayer.isReleased()) {
-                            try {
-                                IVLCVout vout = mVlcPlayer.getVLCVout();
-                                if (vout.areViewsAttached()) {
-                                    vout.detachViews();
-                                }
-                            } catch (Exception ignored) {}
-                        }
-                    });
-                }
-            }
             synchronized (mVlcMediaLock) {
                 if (!mVlcActive && mCurrentVlcMedia != null) {
                     try { mCurrentVlcMedia.release(); } catch (Exception ignored) {}
@@ -1984,47 +2322,58 @@ public class MainActivity extends Activity {
         }
         mVlcTextureView.setTransform(null);
 
-        int cw = mVlcTextureView.getWidth() > 0 ? mVlcTextureView.getWidth() : mVlcContainer.getWidth();
-        int ch = mVlcTextureView.getHeight() > 0 ? mVlcTextureView.getHeight() : mVlcContainer.getHeight();
+        final int cw = mVlcTextureView.getWidth() > 0 ? mVlcTextureView.getWidth() : mVlcContainer.getWidth();
+        final int ch = mVlcTextureView.getHeight() > 0 ? mVlcTextureView.getHeight() : mVlcContainer.getHeight();
         if (cw <= 0 || ch <= 0) return;
 
-        if (mVlcPlayer != null && !mVlcPlayer.isReleased() && mVlcPlayer.getVLCVout().areViewsAttached()) {
+        final long seq = mVlcPlaySeq;
+        final boolean inPip = mIsInPiP;
+        final String aspectMode = mVlcAspectMode;
+        final int defW = mVlcVideoW;
+        final int defH = mVlcVideoH;
+        final int defSarNum = mVlcSarNum;
+        final int defSarDen = mVlcSarDen;
+        mVlcEngineExecutor.execute(() -> {
+            final MediaPlayer player = mVlcPlayer;
+            if (seq != mVlcPlaySeq || player == null || player.isReleased()) return;
             try {
-                mVlcPlayer.getVLCVout().setWindowSize(cw, ch);
-                if (mIsInPiP || "contain".equals(mVlcAspectMode)) {
-                    mVlcPlayer.setAspectRatio(null);
-                    mVlcPlayer.setScale(0f);
-                } else if ("fill".equals(mVlcAspectMode)) {
-                    mVlcPlayer.setScale(0f);
-                    mVlcPlayer.setAspectRatio(cw + ":" + ch);
-                } else if ("cover".equals(mVlcAspectMode)) {
+                IVLCVout vout = player.getVLCVout();
+                if (!vout.areViewsAttached()) return;
+                vout.setWindowSize(cw, ch);
+                if (inPip || "contain".equals(aspectMode)) {
+                    player.setAspectRatio(null);
+                    player.setScale(0f);
+                } else if ("fill".equals(aspectMode)) {
+                    player.setScale(0f);
+                    player.setAspectRatio(cw + ":" + ch);
+                } else if ("cover".equals(aspectMode)) {
                     IMedia.VideoTrack vt = null;
-                    try { vt = mVlcPlayer.getCurrentVideoTrack(); } catch (Exception ignored) {}
-                    int sw = (vt != null && vt.width > 0) ? vt.width : mVlcVideoW;
-                    int sh = (vt != null && vt.height > 0) ? vt.height : mVlcVideoH;
+                    try { vt = player.getCurrentVideoTrack(); } catch (Exception ignored) {}
+                    int sw = (vt != null && vt.width > 0) ? vt.width : defW;
+                    int sh = (vt != null && vt.height > 0) ? vt.height : defH;
                     if (sw > 0 && sh > 0) {
                         if (vt != null && (vt.orientation == 5 || vt.orientation == 6)) {
                             int tmp = sw;
                             sw = sh;
                             sh = tmp;
                         }
-                        int sNum = (vt != null && vt.sarNum > 0) ? vt.sarNum : mVlcSarNum;
-                        int sDen = (vt != null && vt.sarDen > 0) ? vt.sarDen : mVlcSarDen;
+                        int sNum = (vt != null && vt.sarNum > 0) ? vt.sarNum : defSarNum;
+                        int sDen = (vt != null && vt.sarDen > 0) ? vt.sarDen : defSarDen;
                         if (sDen > 0 && sNum != sDen) {
                             sw = Math.max(1, (sw * sNum) / sDen);
                         }
                         float videoAr = (float) sw / sh;
                         float dispAr = (float) cw / ch;
                         float coverScale = (dispAr >= videoAr) ? ((float) cw / sw) : ((float) ch / sh);
-                        mVlcPlayer.setScale(coverScale);
-                        mVlcPlayer.setAspectRatio(null);
+                        player.setScale(coverScale);
+                        player.setAspectRatio(null);
                     } else {
-                        mVlcPlayer.setAspectRatio(null);
-                        mVlcPlayer.setScale(0f);
+                        player.setAspectRatio(null);
+                        player.setScale(0f);
                     }
                 }
             } catch (Exception ignored) {}
-        }
+        });
     }
 
     private JSONObject buildVlcTracksPayload() {
@@ -2035,9 +2384,10 @@ public class MainActivity extends Activity {
         int currentSpu = -1;
 
         try {
-            if (mVlcPlayer != null && !mVlcPlayer.isReleased()) {
-                currentAudio = mVlcPlayer.getAudioTrack();
-                currentSpu = mVlcPlayer.getSpuTrack();
+            final MediaPlayer player = mVlcPlayer;
+            if (player != null && !player.isReleased()) {
+                currentAudio = player.getAudioTrack();
+                currentSpu = player.getSpuTrack();
 
                 Map<Integer, IMedia.AudioTrack> audioMetaMap = new HashMap<>();
                 Map<Integer, IMedia.SubtitleTrack> spuMetaMap = new HashMap<>();
@@ -2055,7 +2405,7 @@ public class MainActivity extends Activity {
                     }
                 }
 
-                MediaPlayer.TrackDescription[] audioTracks = mVlcPlayer.getAudioTracks();
+                MediaPlayer.TrackDescription[] audioTracks = player.getAudioTracks();
                 if (audioTracks != null) {
                     for (MediaPlayer.TrackDescription td : audioTracks) {
                         if (td.id == -1) continue;
@@ -2084,7 +2434,7 @@ public class MainActivity extends Activity {
                     }
                 }
 
-                MediaPlayer.TrackDescription[] spuTracks = mVlcPlayer.getSpuTracks();
+                MediaPlayer.TrackDescription[] spuTracks = player.getSpuTracks();
                 if (spuTracks != null) {
                     for (MediaPlayer.TrackDescription td : spuTracks) {
                         if (td.id == -1) continue;
@@ -2117,13 +2467,15 @@ public class MainActivity extends Activity {
     }
 
     private void maybeRetryPendingStartSeek(long curPtsMs, long totalLenMs) {
-        if (mPendingStartSeekMs <= 2000L || !mVlcActive || mVlcPlayer == null || mVlcPlayer.isReleased()) return;
-        if (curPtsMs >= mPendingStartSeekMs - 8000L) {
+        final MediaPlayer player = mVlcPlayer;
+        if (mPendingStartSeekMs <= 2000L || !mVlcActive || player == null || player.isReleased()) return;
+        // Short resumes (<20s) are handled natively via :start-time; avoid flushing 6-12s HTTP buffer after opening
+        if (mPendingStartSeekMs <= 20000L || curPtsMs >= mPendingStartSeekMs - 12000L) {
             mPendingStartSeekMs = 0L;
             return;
         }
-        boolean seekable = mLastVlcIsSeekable || mVlcPlayer.isSeekable() || totalLenMs > 0L;
-        if (!seekable || mSeekVerifyRetriesForSeq >= 2) return;
+        boolean seekable = mLastVlcIsSeekable || player.isSeekable() || totalLenMs > 0L;
+        if (!seekable || mSeekVerifyRetriesForSeq >= 1) return;
         if (totalLenMs > 0L && mPendingStartSeekMs >= totalLenMs - 3000L) return;
         if (curPtsMs >= 0L && curPtsMs < 5000L) {
             mSeekVerifyRetriesForSeq++;
@@ -2161,12 +2513,13 @@ public class MainActivity extends Activity {
     }
 
     private void emitVlcChaptersToJs(long seqSnapshot, long totalLenMs) {
-        if (mWebView == null || !mVlcActive || mVlcPlayer == null || mVlcPlayer.isReleased()) return;
+        final MediaPlayer player = mVlcPlayer;
+        if (mWebView == null || !mVlcActive || player == null || player.isReleased()) return;
         if (mChaptersEmittedForSeq == seqSnapshot) return;
         try {
-            int titleIdx = mVlcPlayer.getTitle();
+            int titleIdx = player.getTitle();
             if (titleIdx < 0) titleIdx = 0;
-            MediaPlayer.Chapter[] chapters = mVlcPlayer.getChapters(titleIdx);
+            MediaPlayer.Chapter[] chapters = player.getChapters(titleIdx);
             JSONArray arr = new JSONArray();
             if (chapters != null) {
                 for (int i = 0; i < chapters.length; i++) {
@@ -2187,7 +2540,7 @@ public class MainActivity extends Activity {
                     arr.put(obj);
                 }
             }
-            if (arr.length() == 0 && mChapterPollRetriesForSeq < 5) {
+            if (arr.length() == 0 && mChapterPollRetriesForSeq < 8) {
                 mChapterPollRetriesForSeq++;
                 return;
             }
@@ -2321,36 +2674,41 @@ public class MainActivity extends Activity {
     }
 
     private void attachCachedSubtitleFile(File subFile, boolean select, String label, long seq, String sourceLabel) {
-        runOnUiThread(() -> {
-            if (seq != mSubtitleLoadSeq || !mVlcActive || mVlcPlayer == null || mVlcPlayer.isReleased()) {
+        mVlcEngineExecutor.execute(() -> {
+            final MediaPlayer player = mVlcPlayer;
+            if (seq != mSubtitleLoadSeq || !mVlcActive || player == null || player.isReleased()) {
                 return;
             }
             try {
-                boolean added = mVlcPlayer.addSlave(IMedia.Slave.Type.Subtitle, Uri.fromFile(subFile), select);
+                boolean added = player.addSlave(IMedia.Slave.Type.Subtitle, Uri.fromFile(subFile), select);
                 AppLogger.log("LibVLC", "Attached cached subtitle (" + subFile.getName() + ", select=" + select + ", ok=" + added + "): " + sourceLabel);
                 emitVlcTracksToJs(true);
-                mWatchdogHandler.postDelayed(() -> {
-                    if (seq != mSubtitleLoadSeq || !mVlcActive || mVlcPlayer == null || mVlcPlayer.isReleased()) return;
+                mWatchdogHandler.postDelayed(() -> mVlcEngineExecutor.execute(() -> {
+                    final MediaPlayer p = mVlcPlayer;
+                    if (seq != mSubtitleLoadSeq || !mVlcActive || p == null || p.isReleased()) return;
                     try {
-                        if (select && mVlcPlayer.getSpuTrack() == -1) {
-                            MediaPlayer.TrackDescription[] tracks = mVlcPlayer.getSpuTracks();
+                        if (select && p.getSpuTrack() == -1) {
+                            MediaPlayer.TrackDescription[] tracks = p.getSpuTracks();
                             if (tracks != null) {
                                 int targetId = -1;
                                 for (MediaPlayer.TrackDescription td : tracks) {
                                     if (td != null && td.id != -1) targetId = td.id;
                                 }
                                 if (targetId != -1) {
-                                    mVlcPlayer.setSpuTrack(targetId);
+                                    p.setSpuTrack(targetId);
                                     AppLogger.log("LibVLC", "Auto-selected newly attached subtitle id=" + targetId);
                                 }
                             }
                         }
+                        if (mVlcSpuDelayMs != 0L) {
+                            try { p.setSpuDelay(mVlcSpuDelayMs * 1000L); } catch (Exception ignored) {}
+                        }
                         emitVlcTracksToJs(true);
                     } catch (Exception ignored) {}
-                }, 350);
-        if (mWebView != null) {
-                    mWebView.postDelayed(() -> emitVlcTracksToJs(true), 800);
-                }
+                }), 350);
+                mWatchdogHandler.postDelayed(() -> mVlcEngineExecutor.execute(() -> {
+                    if (seq == mSubtitleLoadSeq && mVlcActive) emitVlcTracksToJs(true);
+                }), 800);
                 notifySubtitleLoadResult(added, added ? ("✔ Subtitle active: " + label) : ("Could not load subtitle: " + label));
             } catch (Exception e) {
                 AppLogger.log("LibVLC", "addSlave cached error: " + e.getMessage());
@@ -2540,8 +2898,261 @@ public class MainActivity extends Activity {
 
         initOtaState();
         initWebView();
+        mAudioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        try {
+            IntentFilter noisyFilter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            registerReceiver(mBecomingNoisyReceiver, noisyFilter);
+            mNoisyReceiverRegistered = true;
+        } catch (Exception e) {
+            AppLogger.log("Audio", "Failed to register becoming-noisy receiver: " + e.getMessage());
+        }
         mWebView.loadUrl("https://streamsutra.app/index.html");
         handleIncomingIntent(getIntent());
+    }
+
+    private final BroadcastReceiver mBecomingNoisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                AppLogger.log("Audio", "ACTION_AUDIO_BECOMING_NOISY received, pausing playback");
+                handleAudioLossPause(false);
+            }
+        }
+    };
+
+    private final AudioManager.OnAudioFocusChangeListener mAudioFocusChangeListener = focusChange -> {
+        switch (focusChange) {
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                mDuckedByAudioFocus = true;
+                applyDuckedVolume();
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                if ((mVlcActive && mVlcIsPlaying) || mJsPlaybackActive) {
+                    handleAudioLossPause(true);
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS:
+                mPausedByAudioFocus = false;
+                mDuckedByAudioFocus = false;
+                mHasAudioFocus = false;
+                handleAudioLossPause(false);
+                break;
+            case AudioManager.AUDIOFOCUS_GAIN:
+                mHasAudioFocus = true;
+                if (mDuckedByAudioFocus) {
+                    mDuckedByAudioFocus = false;
+                    restoreDuckedVolume();
+                }
+                if (mPausedByAudioFocus) {
+                    mPausedByAudioFocus = false;
+                    if (mVlcActive || mJsMediaSessionLoaded || mCustomView != null) {
+                        if (mVlcActive) {
+                            final long seq = mVlcPlaySeq;
+                            mLastPtsWallMs = System.currentTimeMillis();
+                            mVlcEngineExecutor.execute(() -> {
+                                final MediaPlayer player = mVlcPlayer;
+                                if (seq == mVlcPlaySeq && mVlcActive && player != null && !player.isReleased()) {
+                                    try {
+                                        if (!player.isPlaying()) player.play();
+                                    } catch (Exception ignored) {}
+                                }
+                            });
+                        }
+                        dispatchNativeMediaAction("play");
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+    };
+
+    private void applyDuckedVolume() {
+        if (mVlcActive && !mVlcMuted) {
+            final long seq = mVlcPlaySeq;
+            final int duckedVol = Math.max(10, Math.round(mVlcVolume * 0.25f));
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq == mVlcPlaySeq && mVlcActive && player != null && !player.isReleased()) {
+                    try {
+                        player.setVolume(duckedVol);
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+        runOnUiThread(() -> {
+            if (mWebView != null) {
+                mWebView.evaluateJavascript(
+                    "try { var v = (typeof art !== 'undefined' && art && art.video) ? art.video : document.getElementById('videoPlayer'); if (v && !v.muted) { if (typeof v.__preDuckVol !== 'number') v.__preDuckVol = v.volume; v.volume = Math.max(0.05, Math.min(1, v.__preDuckVol * 0.25)); } } catch(e) {}",
+                    null
+                );
+            }
+        });
+    }
+
+    private void restoreDuckedVolume() {
+        if (mVlcActive) {
+            final long seq = mVlcPlaySeq;
+            final int targetVol = mVlcMuted ? 0 : mVlcVolume;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq == mVlcPlaySeq && mVlcActive && player != null && !player.isReleased()) {
+                    try {
+                        player.setVolume(targetVol);
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+        runOnUiThread(() -> {
+            if (mWebView != null) {
+                mWebView.evaluateJavascript(
+                    "try { var v = (typeof art !== 'undefined' && art && art.video) ? art.video : document.getElementById('videoPlayer'); if (v && typeof v.__preDuckVol === 'number') { v.volume = Math.max(0, Math.min(1, v.__preDuckVol)); delete v.__preDuckVol; } } catch(e) {}",
+                    null
+                );
+            }
+        });
+    }
+
+    private void handleAudioLossPause(boolean transientLoss) {
+        if (!transientLoss) {
+            mPausedByAudioFocus = false;
+        }
+        boolean vlcPlaying = mVlcActive && mVlcIsPlaying;
+        boolean jsPlaying = mJsPlaybackActive;
+        if (!vlcPlaying && !jsPlaying) {
+            return;
+        }
+        if (transientLoss) {
+            mPausedByAudioFocus = true;
+        }
+        if (vlcPlaying) {
+            final long seq = mVlcPlaySeq;
+            mVlcEngineExecutor.execute(() -> {
+                final MediaPlayer player = mVlcPlayer;
+                if (seq == mVlcPlaySeq && mVlcActive && player != null && !player.isReleased()) {
+                    try {
+                        if (player.isPlaying()) player.pause();
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+        dispatchNativeMediaAction("pause");
+    }
+
+    private void requestAppAudioFocus() {
+        if (mAudioManager == null) {
+            mAudioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        }
+        if (mAudioManager == null) return;
+        mPausedByAudioFocus = false;
+        if (mDuckedByAudioFocus) {
+            mDuckedByAudioFocus = false;
+            restoreDuckedVolume();
+        }
+        if (mHasAudioFocus) return;
+        try {
+            int res;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (mAudioFocusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build();
+                    mAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setOnAudioFocusChangeListener(mAudioFocusChangeListener, mWatchdogHandler)
+                            .build();
+                }
+                res = mAudioManager.requestAudioFocus(mAudioFocusRequest);
+            } else {
+                res = mAudioManager.requestAudioFocus(mAudioFocusChangeListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+            mHasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+        } catch (Exception e) {
+            AppLogger.log("Audio", "requestAudioFocus error: " + e.getMessage());
+        }
+    }
+
+    private void abandonAppAudioFocus() {
+        mPausedByAudioFocus = false;
+        if (mDuckedByAudioFocus) {
+            mDuckedByAudioFocus = false;
+            restoreDuckedVolume();
+        }
+        if (!mHasAudioFocus || mAudioManager == null) {
+            mHasAudioFocus = false;
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (mAudioFocusRequest != null) {
+                    mAudioManager.abandonAudioFocusRequest(mAudioFocusRequest);
+                }
+            } else {
+                mAudioManager.abandonAudioFocus(mAudioFocusChangeListener);
+            }
+        } catch (Exception ignored) {}
+        mHasAudioFocus = false;
+    }
+
+    private void dispatchNativeMediaAction(final String action) {
+        if (action == null || action.isEmpty()) return;
+        final String quotedAction = JSONObject.quote(action);
+        runOnUiThread(() -> {
+            if (mWebView != null) {
+                mWebView.evaluateJavascript("if (window.onNativeMediaAction) window.onNativeMediaAction(" + quotedAction + ");", null);
+            }
+        });
+    }
+
+    private static String mapMediaKeyAction(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                return "play_pause";
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                return "play";
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                return "pause";
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+            case KeyEvent.KEYCODE_CHANNEL_UP:
+                return "next";
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+            case KeyEvent.KEYCODE_CHANNEL_DOWN:
+                return "prev";
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                return "stop";
+            default:
+                return null;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null) {
+            int keyCode = event.getKeyCode();
+            String action = mapMediaKeyAction(keyCode);
+            if (action != null) {
+                int evAction = event.getAction();
+                boolean hasLoadedSession = mVlcActive || mJsPlaybackActive || mJsMediaSessionLoaded || mCustomView != null;
+                if (evAction == KeyEvent.ACTION_DOWN) {
+                    if (hasLoadedSession) {
+                        if (event.getRepeatCount() == 0) {
+                            mInterceptedMediaKeys.add(keyCode);
+                            if ("play".equals(action) || "play_pause".equals(action)) {
+                                mPausedByAudioFocus = false;
+                            }
+                            dispatchNativeMediaAction(action);
+                        }
+                        return true;
+                    }
+                } else if (evAction == KeyEvent.ACTION_UP) {
+                    if (mInterceptedMediaKeys.remove(keyCode)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     private long getCurrentApkVersionCode() {
@@ -3021,7 +3632,7 @@ public class MainActivity extends Activity {
                     if (code < 200 || code >= 300) {
                         throw new IOException("HTTP " + code);
                     }
-                    long contentLength = conn.getContentLengthLong();
+                    long contentLength = HttpProxyHelper.getContentLengthSafe(conn);
                     byte[] buf = new byte[32768];
                     long total = 0;
                     int lastPct = -1;
@@ -3456,6 +4067,11 @@ public class MainActivity extends Activity {
         int orientation = getRequestedOrientation();
         if (orientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             || orientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
+            if (mWebView == null) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                showSystemUI();
+                return;
+            }
             mWebView.evaluateJavascript("try { (window.hasOpenModalOrDrawer && window.hasOpenModalOrDrawer()) ? (window.handleAndroidBack && window.handleAndroidBack()) : false; } catch(e) { false; }", value -> {
                 boolean consumedByModal = "true".equals(value) || "\"true\"".equals(value);
                 if (consumedByModal) {
@@ -3466,13 +4082,26 @@ public class MainActivity extends Activity {
                     AppLogger.log("Nav", "Rotating back to portrait from landscape");
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                     showSystemUI();
-                    mWebView.evaluateJavascript("if (window.onExitFullscreenFromAndroid) window.onExitFullscreenFromAndroid();", null);
+                    if (mWebView != null) {
+                        mWebView.evaluateJavascript("if (window.onExitFullscreenFromAndroid) window.onExitFullscreenFromAndroid();", null);
+                    }
                 });
             });
             return;
         }
 
         // 3. Evaluate if JavaScript has an open modal, active stream, or non-home tab to navigate back
+        if (mWebView == null) {
+            long now = System.currentTimeMillis();
+            if (now - mLastBackTime < 2500) {
+                AppLogger.log("Nav", "Exiting application on double-back");
+                finish();
+            } else {
+                mLastBackTime = now;
+                Toast.makeText(MainActivity.this, "Press BACK again to exit Live TV", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
         mWebView.evaluateJavascript("try { window.handleAndroidBack ? window.handleAndroidBack() : false; } catch(e) { false; }", value -> {
             boolean handled = "true".equals(value) || "\"true\"".equals(value);
             AppLogger.log("Nav", "handleAndroidBack returned: " + handled);
@@ -3511,6 +4140,7 @@ public class MainActivity extends Activity {
             stopOpeningWatchdog();
             stopPtsWatchdog();
             setPlayerKeepScreenOn(false);
+            abandonAppAudioFocus();
         if (mWebView != null) {
                 mWebView.onPause();
             }
@@ -3549,6 +4179,7 @@ public class MainActivity extends Activity {
             stopOpeningWatchdog();
             stopPtsWatchdog();
             setPlayerKeepScreenOn(false);
+            abandonAppAudioFocus();
         if (mWebView != null) {
                 mWebView.onPause();
             }
@@ -3571,22 +4202,29 @@ public class MainActivity extends Activity {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level == TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_RUNNING_LOW) {
-            AppLogger.log("Memory", "onTrimMemory(level=" + level + ") - clearing non-essential WebView caches & buffers");
+            final boolean clearHttpCache = (level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW);
+            AppLogger.log("Memory", "onTrimMemory(level=" + level + ", clearHttpCache=" + clearHttpCache + ") - trimming non-essential buffers");
             runOnUiThread(() -> {
-        if (mWebView != null) {
-                    mWebView.clearCache(false);
+                if (mWebView != null) {
+                    if (clearHttpCache) {
+                        mWebView.clearCache(false);
+                    }
                     try {
                         mWebView.freeMemory();
                     } catch (Throwable ignored) {}
                     mWebView.evaluateJavascript("if (window.onAndroidTrimMemory) window.onAndroidTrimMemory(" + level + ");", null);
                 }
-                synchronized (mVlcMediaLock) {
-                    if (!mVlcActive && mCurrentVlcMedia != null) {
-                        try { mCurrentVlcMedia.release(); } catch (Exception ignored) {}
-                        mCurrentVlcMedia = null;
-                    }
-                }
             });
+            if (!mVlcEngineExecutor.isShutdown()) {
+                mVlcEngineExecutor.execute(() -> {
+                    synchronized (mVlcMediaLock) {
+                        if (!mVlcActive && mCurrentVlcMedia != null) {
+                            try { mCurrentVlcMedia.release(); } catch (Exception ignored) {}
+                            mCurrentVlcMedia = null;
+                        }
+                    }
+                });
+            }
         }
     }
 
@@ -3621,7 +4259,8 @@ public class MainActivity extends Activity {
         }
         if (mVlcActive && mVlcResumeOnForeground && mVlcPlayer != null && !mVlcPlayer.isReleased()) {
             mVlcResumeOnForeground = false;
-            boolean isLiveStream = !mLastVlcIsSeekable && !"vod".equals(mLastVlcBufferProfile);
+            requestAppAudioFocus();
+            boolean isLiveStream = !mLastVlcIsSeekable && !isVodBufferProfile(mLastVlcBufferProfile);
             if (isLiveStream && mLastVlcRawUrl != null && !mLastVlcRawUrl.isEmpty()) {
                 AppLogger.log("LibVLC", "Reconnecting live stream on foreground resume: " + mLastVlcTitle);
                 startVlcPlaybackInternal(mLastVlcRawUrl, mLastVlcTitle, 0, mVlcAspectMode, mVlcRetriedNoRef, mLastVlcBufferProfile);
@@ -3672,13 +4311,21 @@ public class MainActivity extends Activity {
         mSubtitleLoadSeq++;
         mVlcActive = false;
         mVlcIsPlaying = false;
+        mJsMediaSessionLoaded = false;
         setPlayerKeepScreenOn(false);
+        if (mNoisyReceiverRegistered) {
+            mNoisyReceiverRegistered = false;
+            try { unregisterReceiver(mBecomingNoisyReceiver); } catch (Exception ignored) {}
+        }
+        abandonAppAudioFocus();
         stopOpeningWatchdog();
         stopPtsWatchdog();
         stopNetStatsTicker();
         mSubtitleExecutor.shutdownNow();
         mNetStatsExecutor.shutdownNow();
+        mNativeHttpExecutor.shutdownNow();
         mUpdaterExecutor.shutdownNow();
+        mVlcDisposeExecutor.shutdownNow();
         mVodRangeProxy.shutdown();
         mWatchdogHandler.removeCallbacksAndMessages(null);
         final MediaPlayer playerToRelease = mVlcPlayer;

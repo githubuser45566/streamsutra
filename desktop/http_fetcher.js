@@ -7,17 +7,114 @@
 
 const http = require('node:http');
 const https = require('node:https');
+const dns = require('node:dns');
+const net = require('node:net');
 const zlib = require('node:zlib');
 
 const DEFAULT_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MAX_REDIRECTS = 5;
 const MAX_BODY_BYTES = 32 * 1024 * 1024; // 32 MiB cap for text/M3U/JSON payloads
+const SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'origin', 'referer']);
+
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
+
+function stripSensitiveHeadersForCrossOrigin(opts = {}) {
+    let sanitizedExtra = null;
+    if (opts.extraHeadersJson && String(opts.extraHeadersJson).trim()) {
+        try {
+            const parsed = JSON.parse(opts.extraHeadersJson);
+            if (parsed && typeof parsed === 'object') {
+                const filtered = {};
+                for (const [k, v] of Object.entries(parsed)) {
+                    if (k && v !== undefined && v !== null && !SENSITIVE_REDIRECT_HEADERS.has(String(k).toLowerCase())) {
+                        filtered[String(k)] = String(v);
+                    }
+                }
+                if (Object.keys(filtered).length > 0) {
+                    sanitizedExtra = JSON.stringify(filtered);
+                }
+            }
+        } catch (e) {}
+    }
+    return {
+        userAgent: opts.userAgent || null,
+        referer: null,
+        extraHeadersJson: sanitizedExtra,
+        timeoutMs: opts.timeoutMs
+    };
+}
+
+function normalizeHostLiteral(rawHost) {
+    let h = String(rawHost || '').trim().toLowerCase();
+    if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+    const zoneIdx = h.indexOf('%');
+    if (zoneIdx >= 0) h = h.slice(0, zoneIdx);
+    return h;
+}
+
+function isBlockedMetadataHostLiteral(host) {
+    const h = normalizeHostLiteral(host);
+    if (!h) return true;
+    return (
+        h === '169.254.169.254' ||
+        h.startsWith('169.254.') ||
+        h === 'fd00:ec2::254' ||
+        h === 'metadata.google.internal' ||
+        h === 'metadata.goog' ||
+        h === 'metadata.azure.internal'
+    );
+}
+
+function isLoopbackIp(ip) {
+    const norm = normalizeHostLiteral(ip);
+    if (norm === '::1') return true;
+    if (norm.startsWith('::ffff:')) {
+        return isLoopbackIp(norm.slice('::ffff:'.length));
+    }
+    return /^127\./.test(norm);
+}
+
+function isDisallowedIpAddress(ip, allowLoopback = true) {
+    const norm = normalizeHostLiteral(ip);
+    if (!norm) return true;
+    if (norm === '0.0.0.0' || norm === '::') return true;
+    if (norm.startsWith('169.254.') || /^fe[89ab][0-9a-f]:/i.test(norm)) return true;
+    if (norm.startsWith('::ffff:')) {
+        return isDisallowedIpAddress(norm.slice('::ffff:'.length), allowLoopback);
+    }
+    if (!allowLoopback && isLoopbackIp(norm)) return true;
+    return false;
+}
+
+async function checkSafeDestination(hostname, initialIsLoopback = false) {
+    const h = normalizeHostLiteral(hostname);
+    if (!h || isBlockedMetadataHostLiteral(h)) return false;
+    const ipType = net.isIP(h);
+    if (ipType) {
+        return !isDisallowedIpAddress(h, initialIsLoopback);
+    }
+    if (h === 'localhost') {
+        return Boolean(initialIsLoopback);
+    }
+    try {
+        const records = await dns.promises.lookup(h, { all: true });
+        if (!Array.isArray(records) || records.length === 0) return true;
+        for (const rec of records) {
+            if (rec && rec.address && isDisallowedIpAddress(rec.address, initialIsLoopback)) {
+                return false;
+            }
+        }
+    } catch (e) {}
+    return true;
+}
 
 function isAllowedHttpUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
     try {
         const parsed = new URL(rawUrl.trim());
-        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        return !isBlockedMetadataHostLiteral(parsed.hostname);
     } catch (e) {
         return false;
     }
@@ -47,28 +144,38 @@ function buildRequestHeaders(userAgent, referer, extraHeadersJson) {
     return headers;
 }
 
-function fetchBuffer(urlStr, opts = {}, redirectCount = 0) {
+async function fetchBuffer(urlStr, opts = {}, redirectCount = 0) {
+    if (!isAllowedHttpUrl(urlStr)) {
+        return { ok: false, status: 0, buffer: Buffer.alloc(0), error: 'Disallowed URL scheme or metadata host' };
+    }
+    if (redirectCount > MAX_REDIRECTS) {
+        return { ok: false, status: 0, buffer: Buffer.alloc(0), error: 'Too many redirects' };
+    }
+
+    let parsed;
+    try {
+        parsed = new URL(urlStr.trim());
+    } catch (e) {
+        return { ok: false, status: 0, buffer: Buffer.alloc(0), error: e.message };
+    }
+
+    const parsedHost = normalizeHostLiteral(parsed.hostname);
+    const initialLoopback = opts._initialLoopback !== undefined
+        ? Boolean(opts._initialLoopback)
+        : (parsedHost === 'localhost' || isLoopbackIp(parsedHost));
+    if (!(await checkSafeDestination(parsedHost, initialLoopback))) {
+        return { ok: false, status: 0, buffer: Buffer.alloc(0), error: 'Blocked SSRF destination' };
+    }
+
     return new Promise((resolve) => {
-        if (!isAllowedHttpUrl(urlStr)) {
-            return resolve({ ok: false, status: 0, buffer: Buffer.alloc(0), error: 'Disallowed URL scheme' });
-        }
-        if (redirectCount > MAX_REDIRECTS) {
-            return resolve({ ok: false, status: 0, buffer: Buffer.alloc(0), error: 'Too many redirects' });
-        }
-
-        let parsed;
-        try {
-            parsed = new URL(urlStr.trim());
-        } catch (e) {
-            return resolve({ ok: false, status: 0, buffer: Buffer.alloc(0), error: e.message });
-        }
-
         const mod = parsed.protocol === 'https:' ? https : http;
+        const agent = parsed.protocol === 'https:' ? httpsAgent : httpAgent;
         const headers = buildRequestHeaders(opts.userAgent, opts.referer, opts.extraHeadersJson);
         const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 12000;
 
         const req = mod.request(parsed, {
             method: 'GET',
+            agent,
             headers,
             timeout: timeoutMs
         }, (res) => {
@@ -78,10 +185,10 @@ function fetchBuffer(urlStr, opts = {}, redirectCount = 0) {
                 try {
                     const nextUrl = new URL(res.headers.location, parsed).toString();
                     const nextParsed = new URL(nextUrl);
-                    // Custom authorization/referer headers must not cross an origin redirect.
+                    // Strip sensitive headers (authorization, cookie, origin, referer) on cross-origin 3xx redirects.
                     const nextOpts = nextParsed.origin === parsed.origin
-                        ? opts
-                        : { timeoutMs };
+                        ? { ...opts, _initialLoopback: initialLoopback }
+                        : { ...stripSensitiveHeadersForCrossOrigin(opts), _initialLoopback: initialLoopback };
                     return resolve(fetchBuffer(nextUrl, nextOpts, redirectCount + 1));
                 } catch (err) {
                     return resolve({ ok: false, status, buffer: Buffer.alloc(0), error: err.message });
@@ -107,6 +214,13 @@ function fetchBuffer(urlStr, opts = {}, redirectCount = 0) {
                 settled = true;
                 resolve(payload);
             };
+
+            if (stream !== res) {
+                res.on('error', (err) => {
+                    stream.destroy(err);
+                    finish({ ok: false, status, buffer: Buffer.alloc(0), error: err.message });
+                });
+            }
 
             stream.on('data', (chunk) => {
                 total += chunk.length;
@@ -158,6 +272,7 @@ async function fetchText(urlStr, userAgent = null, referer = null, extraHeadersJ
 module.exports = {
     DEFAULT_UA,
     isAllowedHttpUrl,
+    checkSafeDestination,
     fetchBuffer,
     fetchText
 };

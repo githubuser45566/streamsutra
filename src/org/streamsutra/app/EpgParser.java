@@ -11,6 +11,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -165,6 +166,18 @@ final class EpgParser {
                 break;
             }
             if (conn == null || code < 200 || code >= 400) {
+                if (conn != null) {
+                    try (InputStream err = conn.getErrorStream()) {
+                        if (err != null) {
+                            byte[] errBuf = new byte[4096];
+                            int errTotal = 0;
+                            int r;
+                            while (errTotal < 65536 && (r = err.read(errBuf)) != -1) {
+                                errTotal += r;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
                 MainActivity.AppLogger.log("EPG", "Native XMLTV HTTP " + code + " from: " + urlStr);
                 return "";
             }
@@ -180,7 +193,6 @@ final class EpgParser {
 
             XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
             XmlPullParser parser = factory.newPullParser();
-            parser.setInput(inStream, "UTF-8");
 
             Map<String, List<String>> chIdToDispNames = new HashMap<>();
             Map<String, List<JSONObject>> epgMap = new HashMap<>();
@@ -200,120 +212,131 @@ final class EpgParser {
             boolean inChannel = false;
             boolean inProgramme = false;
 
-            int eventType = parser.getEventType();
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                if (eventType == XmlPullParser.START_TAG) {
-                    String tag = parser.getName();
-                    curTag = tag;
-                    curTextBuf.setLength(0);
-                    if ("channel".equalsIgnoreCase(tag)) {
-                        inChannel = true;
-                        curChannelId = parser.getAttributeValue(null, "id");
-                        curDispNames.clear();
-                    } else if ("programme".equalsIgnoreCase(tag)) {
-                        inProgramme = true;
-                        progChannel = parser.getAttributeValue(null, "channel");
-                        progStart = parseXmltvTimestampToEpochSec(parser.getAttributeValue(null, "start"));
-                        progStop = parseXmltvTimestampToEpochSec(parser.getAttributeValue(null, "stop"));
-                        progTitle = null;
-                        progDesc = null;
-                        totalScanned++;
-                    }
-                } else if (eventType == XmlPullParser.TEXT) {
-                    String txt = parser.getText();
-                    if (txt != null && !txt.isEmpty()) {
-                        if (inChannel && "display-name".equalsIgnoreCase(curTag)) {
-                            curTextBuf.append(txt);
-                        } else if (inProgramme) {
-                            if ("title".equalsIgnoreCase(curTag)) {
-                                progTitle = (progTitle == null ? "" : progTitle) + txt;
-                            } else if ("desc".equalsIgnoreCase(curTag)) {
-                                progDesc = (progDesc == null ? "" : progDesc) + txt;
+            try {
+                parser.setInput(inStream, "UTF-8");
+
+                int eventType = parser.getEventType();
+                while (eventType != XmlPullParser.END_DOCUMENT) {
+                    if (eventType == XmlPullParser.START_TAG) {
+                        String tag = parser.getName();
+                        curTag = tag;
+                        curTextBuf.setLength(0);
+                        if ("channel".equalsIgnoreCase(tag)) {
+                            inChannel = true;
+                            curChannelId = parser.getAttributeValue(null, "id");
+                            curDispNames.clear();
+                        } else if ("programme".equalsIgnoreCase(tag)) {
+                            inProgramme = true;
+                            progChannel = parser.getAttributeValue(null, "channel");
+                            progStart = parseXmltvTimestampToEpochSec(parser.getAttributeValue(null, "start"));
+                            progStop = parseXmltvTimestampToEpochSec(parser.getAttributeValue(null, "stop"));
+                            progTitle = null;
+                            progDesc = null;
+                            totalScanned++;
+                        }
+                    } else if (eventType == XmlPullParser.TEXT) {
+                        String txt = parser.getText();
+                        if (txt != null && !txt.isEmpty()) {
+                            if (inChannel && "display-name".equalsIgnoreCase(curTag)) {
+                                curTextBuf.append(txt);
+                            } else if (inProgramme) {
+                                if ("title".equalsIgnoreCase(curTag)) {
+                                    progTitle = (progTitle == null ? "" : progTitle) + txt;
+                                } else if ("desc".equalsIgnoreCase(curTag)) {
+                                    progDesc = (progDesc == null ? "" : progDesc) + txt;
+                                }
                             }
                         }
-                    }
-                } else if (eventType == XmlPullParser.END_TAG) {
-                    String tag = parser.getName();
-                    if (inChannel && "display-name".equalsIgnoreCase(tag)) {
-                        String dn = curTextBuf.toString().trim();
-                        if (!dn.isEmpty()) curDispNames.add(dn);
-                    } else if ("channel".equalsIgnoreCase(tag)) {
-                        if (curChannelId != null && !curChannelId.trim().isEmpty()) {
-                            String idNorm = curChannelId.trim().toLowerCase(Locale.US);
-                            String idBase = stripFeedSuffix(idNorm);
-                            boolean matched = !hasFilter
-                                    || filterTvgIds.contains(idNorm)
-                                    || (!idBase.isEmpty() && filterTvgBaseIds.contains(idBase));
+                    } else if (eventType == XmlPullParser.END_TAG) {
+                        String tag = parser.getName();
+                        if (inChannel && "display-name".equalsIgnoreCase(tag)) {
+                            String dn = curTextBuf.toString().trim();
+                            if (!dn.isEmpty()) curDispNames.add(dn);
+                        } else if ("channel".equalsIgnoreCase(tag)) {
+                            if (curChannelId != null && !curChannelId.trim().isEmpty()) {
+                                String idNorm = curChannelId.trim().toLowerCase(Locale.US);
+                                String idBase = stripFeedSuffix(idNorm);
+                                boolean matched = !hasFilter
+                                        || filterTvgIds.contains(idNorm)
+                                        || (!idBase.isEmpty() && filterTvgBaseIds.contains(idBase));
 
-                            if (!curDispNames.isEmpty()) {
-                                List<String> normNames = new ArrayList<>();
-                                for (String dn : curDispNames) {
-                                    String nameNorm = dn.toLowerCase(Locale.US);
-                                    normNames.add(nameNorm);
-                                    if (!matched) {
-                                        if (filterTitlesExact.contains(nameNorm)) {
-                                            matched = true;
-                                        } else {
-                                            String strict = normalizeStrictTitleKey(nameNorm);
-                                            if (!strict.isEmpty() && filterTitlesStrict.contains(strict)) {
+                                if (!curDispNames.isEmpty()) {
+                                    List<String> normNames = new ArrayList<>();
+                                    for (String dn : curDispNames) {
+                                        String nameNorm = dn.toLowerCase(Locale.US);
+                                        normNames.add(nameNorm);
+                                        if (!matched) {
+                                            if (filterTitlesExact.contains(nameNorm)) {
                                                 matched = true;
+                                            } else {
+                                                String strict = normalizeStrictTitleKey(nameNorm);
+                                                if (!strict.isEmpty() && filterTitlesStrict.contains(strict)) {
+                                                    matched = true;
+                                                }
                                             }
                                         }
                                     }
+                                    chIdToDispNames.put(idNorm, normNames);
                                 }
-                                chIdToDispNames.put(idNorm, normNames);
+                                if (matched) matchedChannelIds.add(idNorm);
                             }
-                            if (matched) matchedChannelIds.add(idNorm);
-                        }
-                        inChannel = false;
-                        curChannelId = null;
-                        curDispNames.clear();
-                    } else if ("programme".equalsIgnoreCase(tag)) {
-                        if (progChannel != null && progTitle != null && !progTitle.trim().isEmpty()
-                                && progStart > 0 && progStop > progStart
-                                && progStop >= windowStart && progStart <= windowEnd) {
-                            String cidNorm = progChannel.trim().toLowerCase(Locale.US);
-                            String cidBase = stripFeedSuffix(cidNorm);
-                            String cidStrict = normalizeStrictTitleKey(cidNorm);
-                            boolean keep = !hasFilter
-                                    || matchedChannelIds.contains(cidNorm)
-                                    || filterTvgIds.contains(cidNorm)
-                                    || (!cidBase.isEmpty() && filterTvgBaseIds.contains(cidBase))
-                                    || filterTitlesExact.contains(cidNorm)
-                                    || (!cidStrict.isEmpty() && filterTitlesStrict.contains(cidStrict));
+                            inChannel = false;
+                            curChannelId = null;
+                            curDispNames.clear();
+                        } else if ("programme".equalsIgnoreCase(tag)) {
+                            if (progChannel != null && progTitle != null && !progTitle.trim().isEmpty()
+                                    && progStart > 0 && progStop > progStart
+                                    && progStop >= windowStart && progStart <= windowEnd) {
+                                String cidNorm = progChannel.trim().toLowerCase(Locale.US);
+                                String cidBase = stripFeedSuffix(cidNorm);
+                                String cidStrict = normalizeStrictTitleKey(cidNorm);
+                                boolean keep = !hasFilter
+                                        || matchedChannelIds.contains(cidNorm)
+                                        || filterTvgIds.contains(cidNorm)
+                                        || (!cidBase.isEmpty() && filterTvgBaseIds.contains(cidBase))
+                                        || filterTitlesExact.contains(cidNorm)
+                                        || (!cidStrict.isEmpty() && filterTitlesStrict.contains(cidStrict));
 
-                            if (keep) {
-                                JSONObject progObj = new JSONObject();
-                                progObj.put("t", progTitle.trim());
-                                if (progDesc != null && !progDesc.trim().isEmpty()) {
-                                    progObj.put("d", progDesc.trim());
-                                }
-                                progObj.put("s", progStart);
-                                progObj.put("e", progStop);
-                                List<JSONObject> bucket = epgMap.get(cidNorm);
-                                if (bucket == null) {
-                                    bucket = new ArrayList<>();
-                                    epgMap.put(cidNorm, bucket);
-                                }
-                                if (bucket.size() < 64) {
-                                    bucket.add(progObj);
-                                    progCount++;
+                                if (keep) {
+                                    JSONObject progObj = new JSONObject();
+                                    progObj.put("t", progTitle.trim());
+                                    if (progDesc != null && !progDesc.trim().isEmpty()) {
+                                        progObj.put("d", progDesc.trim());
+                                    }
+                                    progObj.put("s", progStart);
+                                    progObj.put("e", progStop);
+                                    List<JSONObject> bucket = epgMap.get(cidNorm);
+                                    if (bucket == null) {
+                                        bucket = new ArrayList<>();
+                                        epgMap.put(cidNorm, bucket);
+                                    }
+                                    if (bucket.size() < 64) {
+                                        bucket.add(progObj);
+                                        progCount++;
+                                    }
                                 }
                             }
+                            inProgramme = false;
+                            progChannel = null;
                         }
-                        inProgramme = false;
-                        progChannel = null;
+                        curTag = null;
+                        curTextBuf.setLength(0);
                     }
-                    curTag = null;
-                    curTextBuf.setLength(0);
+                    eventType = parser.next();
                 }
-                eventType = parser.next();
+            } finally {
+                try { inStream.close(); } catch (Exception ignored) {}
             }
 
             JSONObject epgJson = new JSONObject();
             for (Map.Entry<String, List<JSONObject>> entry : epgMap.entrySet()) {
                 String cid = entry.getKey();
-                JSONArray arr = new JSONArray(entry.getValue());
+                List<JSONObject> progs = entry.getValue();
+                Collections.sort(progs, (a, b) -> {
+                    int cmp = Long.compare(a.optLong("s", 0L), b.optLong("s", 0L));
+                    return cmp != 0 ? cmp : Long.compare(a.optLong("e", 0L), b.optLong("e", 0L));
+                });
+                JSONArray arr = new JSONArray(progs);
                 epgJson.put(cid, arr);
                 String cidBase = stripFeedSuffix(cid);
                 if (!cidBase.isEmpty() && !epgJson.has(cidBase)) {

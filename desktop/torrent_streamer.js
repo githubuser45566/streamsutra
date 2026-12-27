@@ -6,28 +6,74 @@
 let wtModule = null;
 let wtClient = null;
 let wtServer = null;
+let clientInitPromise = null;
+let streamRequestSeq = 0;
 let activeTorrent = null;
 let activeHttpUrl = null;
+let activeCancelPending = null;
+
+function safeDestroyTorrent(torrent) {
+    if (!torrent) return;
+    try {
+        if (typeof torrent.removeAllListeners === 'function') {
+            torrent.removeAllListeners('error');
+            torrent.removeAllListeners('download');
+            torrent.removeAllListeners('ready');
+            torrent.removeAllListeners('metadata');
+        }
+    } catch (e) {}
+    try {
+        if (typeof torrent.on === 'function') {
+            torrent.on('error', () => {});
+        }
+    } catch (e) {}
+    try {
+        torrent.destroy({ destroyStore: true }, () => {});
+    } catch (e) {}
+}
 
 async function getClient() {
-    if (!wtModule) {
-        wtModule = await import('webtorrent');
+    if (wtClient && !wtClient.destroyed && wtServer) {
+        return { client: wtClient, server: wtServer };
     }
-    const WebTorrent = wtModule.default;
-    if (!wtClient || wtClient.destroyed) {
-        wtClient = new WebTorrent({
-            maxConns: 55,
-            dht: true
-        });
-        wtServer = wtClient.createServer();
-        await new Promise((resolve, reject) => {
-            wtServer.listen(0, '127.0.0.1', (err) => {
-                if (err) return reject(err);
-                resolve();
-            });
-        });
+    if (!clientInitPromise) {
+        clientInitPromise = (async () => {
+            try {
+                if (!wtModule) {
+                    wtModule = await import('webtorrent');
+                }
+                const WebTorrent = wtModule.default;
+                if (!wtClient || wtClient.destroyed) {
+                    const client = new WebTorrent({
+                        maxConns: 55,
+                        dht: true
+                    });
+                    const server = client.createServer();
+                    try {
+                        await new Promise((resolve, reject) => {
+                            const onServerError = (err) => reject(err);
+                            server.once('error', onServerError);
+                            server.listen(0, '127.0.0.1', (err) => {
+                                server.removeListener('error', onServerError);
+                                if (err) return reject(err);
+                                resolve();
+                            });
+                        });
+                    } catch (listenErr) {
+                        try { server.close(); } catch (e) {}
+                        try { client.destroy(); } catch (e) {}
+                        throw listenErr;
+                    }
+                    wtClient = client;
+                    wtServer = server;
+                }
+                return { client: wtClient, server: wtServer };
+            } finally {
+                clientInitPromise = null;
+            }
+        })();
     }
-    return { client: wtClient, server: wtServer };
+    return clientInitPromise;
 }
 
 /**
@@ -35,39 +81,77 @@ async function getClient() {
  * Resolves with streaming info as soon as metadata is loaded and video file is identified
  */
 async function startTorrentStream(magnetUri, onProgress) {
+    stopCurrentTorrent();
+    const reqSeq = ++streamRequestSeq;
     const { client, server } = await getClient();
-
-    // If an existing torrent is running, destroy it to free memory and bandwidth
-    if (activeTorrent) {
-        try {
-            activeTorrent.destroy({ destroyStore: true });
-        } catch (e) {}
-        activeTorrent = null;
+    if (reqSeq !== streamRequestSeq) {
+        throw new Error('Torrent stream superseded');
     }
 
     return new Promise((resolve, reject) => {
-        let isResolved = false;
+        let isSettled = false;
         let torrent = null;
-        const timeout = setTimeout(() => {
-            if (!isResolved) {
-                isResolved = true;
+        let onError = null;
+        let onDownload = null;
+
+        const cleanupListeners = () => {
+            if (torrent) {
+                try {
+                    if (onError && typeof torrent.removeListener === 'function') {
+                        torrent.removeListener('error', onError);
+                    }
+                    if (onDownload && typeof torrent.removeListener === 'function') {
+                        torrent.removeListener('download', onDownload);
+                    }
+                } catch (e) {}
+            }
+        };
+
+        const finish = (err, value) => {
+            if (isSettled) return;
+            isSettled = true;
+            clearTimeout(timeout);
+            if (activeCancelPending === cancelPending) {
+                activeCancelPending = null;
+            }
+            if (err) {
+                cleanupListeners();
                 if (torrent) {
-                    try { torrent.destroy({ destroyStore: true }); } catch (e) {}
+                    safeDestroyTorrent(torrent);
                     if (activeTorrent === torrent) activeTorrent = null;
                 }
-                reject(new Error('Swarm connection timeout. Could not find active peers within 25 seconds.'));
+                activeHttpUrl = null;
+                reject(err);
+            } else {
+                resolve(value);
             }
+        };
+
+        const cancelPending = (reason) => {
+            finish(new Error(reason || 'Torrent stream stopped'));
+        };
+        activeCancelPending = cancelPending;
+
+        const timeout = setTimeout(() => {
+            finish(new Error('Swarm connection timeout. Could not find active peers within 25 seconds.'));
         }, 25000);
 
         try {
             torrent = client.add(magnetUri, (t) => {
+                if (isSettled) {
+                    safeDestroyTorrent(t);
+                    return;
+                }
                 activeTorrent = t;
 
                 // Find primary video file
                 const videoExtensions = ['.mp4', '.mkv', '.avi', '.webm', '.ts', '.m4v', '.mov'];
                 let chosenFile = t.files.find(f => videoExtensions.some(ext => f.name.toLowerCase().endsWith(ext)));
-                if (!chosenFile) {
+                if (!chosenFile && t.files.length > 0) {
                     chosenFile = t.files.reduce((max, f) => f.length > max.length ? f : max, t.files[0]);
+                }
+                if (!chosenFile) {
+                    return finish(new Error('No streamable files found in torrent.'));
                 }
 
                 // Deselect other files so bandwidth is 100% dedicated to sequential video stream
@@ -80,30 +164,35 @@ async function startTorrentStream(magnetUri, onProgress) {
                 const streamUrl = `http://127.0.0.1:${port}${chosenFile.streamURL}`;
                 activeHttpUrl = streamUrl;
 
-                if (!isResolved) {
-                    isResolved = true;
-                    clearTimeout(timeout);
-                    resolve({
-                        streamUrl: streamUrl,
-                        fileName: chosenFile.name,
-                        fileSize: chosenFile.length,
-                        torrentName: t.name,
-                        numPeers: t.numPeers
-                    });
-                }
+                finish(null, {
+                    streamUrl: streamUrl,
+                    fileName: chosenFile.name,
+                    fileSize: chosenFile.length,
+                    torrentName: t.name,
+                    numPeers: t.numPeers
+                });
             });
 
-            torrent.on('error', (err) => {
-                if (!isResolved) {
-                    isResolved = true;
-                    clearTimeout(timeout);
-                    if (activeTorrent === torrent) activeTorrent = null;
-                    reject(err);
+            if (torrent) {
+                activeTorrent = torrent;
+            }
+
+            onError = (err) => {
+                if (!isSettled) {
+                    finish(err);
+                } else {
+                    cleanupListeners();
+                    safeDestroyTorrent(torrent);
+                    if (activeTorrent === torrent) {
+                        activeTorrent = null;
+                        activeHttpUrl = null;
+                    }
                 }
-            });
+            };
+            torrent.on('error', onError);
 
             if (onProgress) {
-                torrent.on('download', () => {
+                onDownload = () => {
                     onProgress({
                         progress: torrent.progress,
                         downloadSpeed: torrent.downloadSpeed,
@@ -111,24 +200,28 @@ async function startTorrentStream(magnetUri, onProgress) {
                         downloaded: torrent.downloaded,
                         total: torrent.length
                     });
-                });
+                };
+                torrent.on('download', onDownload);
             }
         } catch (err) {
-            clearTimeout(timeout);
-            if (torrent) {
-                try { torrent.destroy({ destroyStore: true }); } catch (e) {}
-            }
-            reject(err);
+            finish(err);
         }
     });
 }
 
 function stopCurrentTorrent() {
+    ++streamRequestSeq;
+    if (typeof activeCancelPending === 'function') {
+        const cancel = activeCancelPending;
+        activeCancelPending = null;
+        try { cancel('Torrent stream stopped'); } catch (e) {}
+    }
     if (activeTorrent) {
-        try {
-            activeTorrent.destroy({ destroyStore: true });
-        } catch (e) {}
+        const t = activeTorrent;
         activeTorrent = null;
+        activeHttpUrl = null;
+        safeDestroyTorrent(t);
+    } else {
         activeHttpUrl = null;
     }
 }

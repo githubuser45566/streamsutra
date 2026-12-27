@@ -164,6 +164,28 @@ const AndroidBridge = {
         }
     },
 
+    fetchUrlAsync: function(reqId, urlStr, userAgent, referer, extraHeadersJson, timeoutMs) {
+        ipcRenderer.invoke('app:fetch-url-async', {
+            url: urlStr,
+            userAgent: userAgent || null,
+            referer: referer || null,
+            extraHeadersJson: extraHeadersJson || null,
+            timeoutMs: Number(timeoutMs) > 0 ? Number(timeoutMs) : 12000
+        }).then((res) => {
+            dispatchPageEvent('streamsutra:native-fetch-resolve', {
+                reqId,
+                status: (res && typeof res.status === 'number') ? res.status : 0,
+                body: (res && typeof res.body === 'string') ? res.body : ''
+            });
+        }).catch(() => {
+            dispatchPageEvent('streamsutra:native-fetch-resolve', {
+                reqId,
+                status: 0,
+                body: ''
+            });
+        });
+    },
+
     getLastFetchHttpStatus: function() {
         try {
             return Number(ipcRenderer.sendSync('app:get-last-fetch-status-sync')) || 0;
@@ -181,6 +203,25 @@ const AndroidBridge = {
         } catch (e) {
             return '';
         }
+    },
+
+    parseXmltvToJsonAsync: function(reqId, urlStr, filterJson) {
+        ipcRenderer.invoke('app:parse-xmltv-async', {
+            url: urlStr,
+            filterJson: filterJson || ''
+        }).then((res) => {
+            dispatchPageEvent('streamsutra:native-fetch-resolve', {
+                reqId,
+                status: (res && typeof res.status === 'number') ? res.status : 0,
+                body: (res && typeof res.body === 'string') ? res.body : ''
+            });
+        }).catch(() => {
+            dispatchPageEvent('streamsutra:native-fetch-resolve', {
+                reqId,
+                status: 0,
+                body: ''
+            });
+        });
     },
 
     setPlaybackKeepScreenOn: function(active) {
@@ -253,6 +294,26 @@ AndroidBridge.onJioTvLoginClosed = (callback) => {
 
 contextBridge.exposeInMainWorld('AndroidBridge', AndroidBridge);
 
+let domReadyForDeepLinks = false;
+const pendingDeepLinks = [];
+
+function dispatchOrQueueDeepLink(uri) {
+    if (!uri || typeof uri !== 'string') return;
+    if (domReadyForDeepLinks) {
+        dispatchPageEvent('streamsutra:stremio-deeplink', uri);
+    } else {
+        pendingDeepLinks.push(uri);
+    }
+}
+
+function flushPendingDeepLinks() {
+    domReadyForDeepLinks = true;
+    while (pendingDeepLinks.length > 0) {
+        const uri = pendingDeepLinks.shift();
+        dispatchPageEvent('streamsutra:stremio-deeplink', uri);
+    }
+}
+
 ipcRenderer.on('app:show-toast', (_event, msg) => {
     showPageToast(msg);
 });
@@ -265,60 +326,148 @@ ipcRenderer.on('app:jiotv-state-changed', (_event, isRunning) => {
 ipcRenderer.on('app:jiotv-login-closed', () => {
     emitLog('JioTV login window closed');
 });
+ipcRenderer.on('app:stremio-deep-link', (_event, uri) => {
+    emitLog(`Received stremio deep-link: ${String(uri || '').substring(0, 80)}`);
+    dispatchOrQueueDeepLink(uri);
+});
 
 // Desktop Keyboard Shortcuts & UX Enhancements
 window.addEventListener('DOMContentLoaded', () => {
     emitLog('DOM content loaded, initializing desktop controls');
+    setTimeout(flushPendingDeepLinks, 0);
+    window.addEventListener('load', flushPendingDeepLinks, { once: true });
 
     window.addEventListener('keydown', (e) => {
-        const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
-        if (activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select' || document.activeElement?.isContentEditable) {
-            if (e.key === 'Escape') document.activeElement.blur();
+        const activeEl = document.activeElement;
+        const activeTag = activeEl ? activeEl.tagName.toLowerCase() : '';
+        if (activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select' || activeEl?.isContentEditable) {
+            if (e.key === 'Escape') activeEl.blur();
+            return;
+        }
+        if (e.ctrlKey || e.metaKey || e.altKey) {
             return;
         }
 
         const vid = document.getElementById('videoPlayer');
+        const hasActiveModal = Boolean(document.querySelector('.modal-overlay.active, .detail-modal-overlay.active, .sources-modal-overlay.active, #fsChannelDrawer.open, #recentChannelsTray.open'));
+
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            const dockHost = document.getElementById('playerStageHost');
+            const isDockVisible = Boolean(dockHost && !dockHost.classList.contains('is-dock-dismissed'));
+            if (document.body.classList.contains('is-player-fullscreen') || document.querySelector('.player-container.is-fullscreen') || document.fullscreenElement) {
+                dispatchPageEvent('streamsutra:exit-fullscreen');
+            } else if (document.body.classList.contains('is-pip')) {
+                AndroidBridge.enterPiPMode();
+            } else if (hasActiveModal) {
+                dispatchPageEvent('streamsutra:handle-back');
+            } else if (document.body.classList.contains('is-movie-playing') || isDockVisible) {
+                dispatchPageEvent('streamsutra:close-stream');
+            }
+            return;
+        }
+
+        if (e.key === '?') {
+            e.preventDefault();
+            dispatchPageEvent('streamsutra:toggle-shortcuts');
+            return;
+        }
+
+        if (e.key === 'F11') {
+            e.preventDefault();
+            AndroidBridge.toggleFullScreen();
+            return;
+        }
+
+        if (hasActiveModal) {
+            return;
+        }
+
+        if (e.key === '/') {
+            e.preventDefault();
+            dispatchPageEvent('streamsutra:focus-search');
+            return;
+        }
 
         switch (e.key) {
             case 'f':
             case 'F':
-            case 'F11':
                 e.preventDefault();
                 AndroidBridge.toggleFullScreen();
                 break;
 
-            case 'Escape':
+            case ' ': {
+                const isInteractiveFocus = activeEl && (
+                    activeEl.matches('button, a, [role="button"], summary') ||
+                    Boolean(activeEl.closest('button, a, [role="button"]'))
+                );
+                if (isInteractiveFocus) return;
                 e.preventDefault();
-                if (document.body.classList.contains('is-player-fullscreen') || document.body.querySelector('.player-container.is-fullscreen') || document.fullscreenElement) {
-                    dispatchPageEvent('streamsutra:exit-fullscreen');
-                } else if (document.body.classList.contains('is-pip')) {
-                    AndroidBridge.enterPiPMode();
-                } else {
-                    const activeModal = document.querySelector('.modal-overlay.active, .detail-modal-overlay.active, .sources-modal-overlay.active');
-                    if (activeModal) {
-                        activeModal.classList.remove('active');
-                    } else if (document.body.classList.contains('is-movie-playing')) {
-                        dispatchPageEvent('streamsutra:close-stream');
-                    }
-                }
+                dispatchPageEvent('streamsutra:toggle-play');
                 break;
+            }
 
-            case ' ':
+            case 'k':
+            case 'K':
                 e.preventDefault();
-                if (vid) {
-                    if (vid.paused) vid.play().catch(() => {});
-                    else vid.pause();
-                }
+                dispatchPageEvent('streamsutra:toggle-play');
                 break;
 
             case 'm':
             case 'M':
                 e.preventDefault();
-                if (vid) {
-                    vid.muted = !vid.muted;
-                    showPageToast(vid.muted ? '🔇 Muted' : '🔊 Unmuted');
-                }
+                dispatchPageEvent('streamsutra:toggle-mute');
                 break;
+
+            case 'ArrowLeft':
+            case 'j':
+            case 'J':
+                e.preventDefault();
+                dispatchPageEvent('streamsutra:seek-delta', -10);
+                break;
+
+            case 'ArrowRight':
+            case 'l':
+            case 'L':
+                e.preventDefault();
+                dispatchPageEvent('streamsutra:seek-delta', 10);
+                break;
+
+            case '[':
+                e.preventDefault();
+                dispatchPageEvent('streamsutra:speed-delta', -0.25);
+                break;
+
+            case ']':
+                e.preventDefault();
+                dispatchPageEvent('streamsutra:speed-delta', 0.25);
+                break;
+
+            case 'a':
+            case 'A':
+                e.preventDefault();
+                dispatchPageEvent('streamsutra:cycle-aspect');
+                break;
+
+            case 'c':
+            case 'C':
+                e.preventDefault();
+                dispatchPageEvent('streamsutra:open-audio-modal');
+                break;
+
+            case 'PageUp':
+            case 'PageDown': {
+                const isFullscreenActive = document.body.classList.contains('is-player-fullscreen') ||
+                    Boolean(document.querySelector('.player-container.is-fullscreen')) ||
+                    Boolean(document.fullscreenElement);
+                const dockHost = document.getElementById('playerStageHost');
+                const isDockVisible = dockHost ? !dockHost.classList.contains('is-dock-dismissed') : false;
+                const isMediaActive = isFullscreenActive || (isDockVisible && Boolean(vid && (vid.currentSrc || vid.src || !vid.paused)));
+                if (!isMediaActive) return;
+                e.preventDefault();
+                dispatchPageEvent(e.key === 'PageUp' ? 'streamsutra:channel-prev' : 'streamsutra:channel-next');
+                break;
+            }
 
             case 'p':
             case 'P':

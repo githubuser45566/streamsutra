@@ -110,7 +110,14 @@
                     }
                 } catch (fetchErr) {}
 
-                if (!data && window.AndroidBridge) {
+                if (!data && typeof window.__nativeFetchAsync === 'function') {
+                    try {
+                        const nativeRes = await window.__nativeFetchAsync(url, { timeoutMs: 7000 });
+                        if (nativeRes && nativeRes.body && nativeRes.body.trim()) {
+                            data = JSON.parse(nativeRes.body);
+                        }
+                    } catch (e) {}
+                } else if (!data && window.AndroidBridge) {
                     const nativeTxt = typeof window.AndroidBridge.fetchUrlWithHeaders === 'function'
                         ? window.AndroidBridge.fetchUrlWithHeaders(url, null, null)
                         : (typeof window.AndroidBridge.fetchUrl === 'function' ? window.AndroidBridge.fetchUrl(url) : '');
@@ -153,21 +160,32 @@
             let errors = [];
             let targetId = stremioId || imdbId || '';
 
-            if (window.StremioAddons && typeof window.StremioAddons.fetchStreams === 'function') {
-                const res = await window.StremioAddons.fetchStreams({
-                    type,
-                    stremioId,
-                    imdbId,
-                    tmdbId,
-                    season,
-                    episode,
-                    title
-                });
-                targetId = res.targetId || targetId;
-                directStreams = res.directStreams.slice();
-                torrentStreams = res.torrentStreams.slice();
-                externalStreams = res.externalStreams.slice();
-                errors = res.errors.slice();
+            const [stremioRes, mediaServerMatches] = await Promise.all([
+                (window.StremioAddons && typeof window.StremioAddons.fetchStreams === 'function')
+                    ? window.StremioAddons.fetchStreams({
+                        type,
+                        stremioId,
+                        imdbId,
+                        tmdbId,
+                        season,
+                        episode,
+                        title
+                    })
+                    : Promise.resolve({ targetId, directStreams: [], torrentStreams: [], externalStreams: [], errors: [] }),
+                (window.MediaServerEngine && typeof window.MediaServerEngine.findMatchingStreams === 'function')
+                    ? window.MediaServerEngine.findMatchingStreams({ type, imdbId, tmdbId, title, season, episode }).catch(() => [])
+                    : Promise.resolve([])
+            ]);
+
+            if (stremioRes) {
+                targetId = stremioRes.targetId || targetId;
+                directStreams = (stremioRes.directStreams || []).slice();
+                torrentStreams = (stremioRes.torrentStreams || []).slice();
+                externalStreams = (stremioRes.externalStreams || []).slice();
+                errors = (stremioRes.errors || []).slice();
+            }
+            if (Array.isArray(mediaServerMatches) && mediaServerMatches.length > 0) {
+                directStreams.unshift(...mediaServerMatches);
             }
 
             // Merge legacy single provider URL if set and not duplicated in StremioAddons
@@ -195,7 +213,13 @@
                 });
             }
 
-            torrentStreams.sort((a, b) => (b.seeds || 0) - (a.seeds || 0));
+            if (typeof window !== 'undefined' && window.SourceRanker && typeof window.SourceRanker.rankAndFilterStreams === 'function') {
+                directStreams = window.SourceRanker.rankAndFilterStreams(directStreams);
+                torrentStreams = window.SourceRanker.rankAndFilterStreams(torrentStreams);
+                externalStreams = window.SourceRanker.rankAndFilterStreams(externalStreams);
+            } else {
+                torrentStreams.sort((a, b) => (b.seeds || 0) - (a.seeds || 0));
+            }
             return { targetId, directStreams, torrentStreams, externalStreams, errors };
         },
 

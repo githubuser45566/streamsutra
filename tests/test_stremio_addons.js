@@ -1332,8 +1332,8 @@ test('26. No startup auto-play, keep playing across Back navigation, duplicate/w
     assert.ok(/\.rail-header\s*\{[\s\S]*?flex-wrap:\s*nowrap;/.test(html), '.rail-header aligns badge inline without wrapping');
     assert.ok(javaSrc.includes('mSeekVerifyRetriesForSeq'));
     assert.ok(javaSrc.includes('maybeRetryPendingStartSeek'));
-    assert.ok(manifestXml.includes('android:versionCode="11"'));
-    assert.ok(manifestXml.includes('android:versionName="1.5.5"'));
+    assert.ok(manifestXml.includes('android:versionCode="12"'));
+    assert.ok(manifestXml.includes('android:versionName="1.5.6"'));
 });
 
 test('27. TheIntroDB v4 integration resolves intro/recap/preview/credits, handles 404/429 & feeds VOD overlays', async () => {
@@ -1708,7 +1708,7 @@ test('30. Starter playlist live mirrors, Open Cinema Archive URLs & Stalker MAC/
     assert.ok(addonsJs.includes('https://archive.org/download/Tears-of-Steel/tears_of_steel_1080p.mp4'));
 
     assert.ok(java.includes('public String fetchUrlWithRequestHeaders(String urlStr, String userAgent, String referer, String extraHeadersJson)'));
-    assert.ok(java.includes('mVlcTextureView.addOnLayoutChangeListener') && java.includes('mVlcPlayer.setScale(0f)'));
+    assert.ok(java.includes('mVlcTextureView.addOnLayoutChangeListener') && (java.includes('player.setScale(0f)') || java.includes('mVlcPlayer.setScale(0f)')));
     assert.ok(java.includes('build ') && java.includes('Logging Initialized (PID:'));
     assert.ok(html.includes('fetchUrlWithRequestHeaders') && html.includes('resolveStalkerCreateLink'));
     assert.ok(html.includes('action=get_genres') && html.includes('action=create_link'));
@@ -2088,4 +2088,872 @@ test('35. Android WebView bridge token gating, iframe sandbox, OTA host pinning 
     assert.ok(!proxyJava.includes('headers.put("Access-Control-Allow-Origin", "*")'));
     assert.ok(/<iframe id="embedPlayerFrame"[^>]*sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"/.test(html));
     assert.ok(/<iframe id="embedPlayerFrame"[^>]*referrerpolicy="strict-origin-when-cross-origin"/.test(html));
+});
+
+test('36. Non-blocking async native HTTP/XMLTV bridge, StreamingChunk proxy & VOD start-seek watchdog stability', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+    const java = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const proxyJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/VodRangeProxy.java'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+
+    assert.ok(java.includes('mNativeHttpExecutor = Executors.newFixedThreadPool(6)'), 'Dedicated native HTTP executor avoids JS-bridge stalls');
+    assert.ok(java.includes('public void fetchUrlAsync(') && java.includes('public void parseXmltvToJsonAsync('), 'Async native fetch and XMLTV bridge methods exist');
+    assert.ok(proxyJava.includes('StreamingChunk') && proxyJava.includes('LinkedBlockingQueue'), 'VodRangeProxy streams lookahead blocks progressively instead of buffering whole 4 MiB chunk');
+    assert.ok(java.includes('mPendingStartSeekMs <= 20000L') && java.includes('"vod-shield".equals(mLastVlcBufferProfile)') && java.includes('26000L'), 'Short start-seeks skip buffer-flushing re-seek and vod-shield uses 26s watchdog grace');
+    assert.ok(html.includes('window.__nativeFetchAsync') && html.includes('window.__nativeParseXmltvAsync'), 'index.html uses non-blocking async native bridge helpers');
+
+    delete require.cache[require.resolve('../assets/stremio_addons.js')];
+    const origFetch = global.fetch;
+    const origWindow = global.window;
+    global.fetch = async () => { throw new Error('CORS blocked'); };
+    let dispatchedArgs = null;
+    global.window = {
+        AndroidBridge: {
+            fetchUrlAsync: (reqId, url, ua, ref, extra, timeoutMs) => {
+                dispatchedArgs = { reqId, url, timeoutMs };
+                setTimeout(() => {
+                    if (global.window && typeof global.window.__resolveNativeFetch === 'function') {
+                        global.window.__resolveNativeFetch({
+                            reqId,
+                            status: 200,
+                            body: JSON.stringify({ streams: [{ url: 'https://cdn.example/movie.mkv', title: '1080p' }] })
+                        });
+                    }
+                }, 15);
+            }
+        }
+    };
+    try {
+        const StremioAddons = require('../assets/stremio_addons.js');
+        assert.ok(typeof global.window.__resolveNativeFetch === 'function');
+        const res = await global.window.__nativeFetchAsync('https://addon.example/stream/movie/tt123.json', { timeoutMs: 7000 });
+        assert.strictEqual(res.status, 200);
+        assert.ok(res.body.includes('movie.mkv'));
+        assert.strictEqual(dispatchedArgs.timeoutMs, 7000);
+    } finally {
+        global.fetch = origFetch;
+        global.window = origWindow;
+    }
+});
+
+test('37. Smart SourceRanker parses AIOStreams-style metadata, deduplicates, filters & ranks profiles', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+
+    delete require.cache[require.resolve('../assets/source_ranker.js')];
+    const SourceRanker = require('../assets/source_ranker.js');
+
+    assert.strictEqual(SourceRanker.parseSizeBytes('2.5 GB'), 2684354560);
+    assert.strictEqual(SourceRanker.parseSizeBytes('750 MiB'), 786432000);
+
+    const sampleStreams = [
+        {
+            addonId: 'addon1',
+            addonName: 'Addon1',
+            name: 'Movie.2026.2160p.DV.HDR10+.BluRay.Remux.HEVC.TrueHD.Atmos.mkv',
+            description: '48.5 GB • Multi Audio',
+            streamType: 'direct',
+            url: 'https://cdn.example/remux.mkv'
+        },
+        {
+            addonId: 'addon2',
+            addonName: 'Addon2',
+            name: 'Movie.2026.1080p.WEB-DL.Dual.Audio.Hindi.English.HEVC.5.1.mkv',
+            description: '1.85 GB • Dual Audio Hindi',
+            streamType: 'direct',
+            url: 'https://cdn.example/dual1080.mkv'
+        },
+        {
+            addonId: 'addon2-dup',
+            addonName: 'Addon2Dup',
+            name: 'Duplicate mirror of dual1080',
+            streamType: 'direct',
+            url: 'https://cdn.example/dual1080.mkv'
+        },
+        {
+            addonId: 'addon3',
+            addonName: 'Addon3',
+            name: 'Movie.2026.1080p.HDTS.CAM.x264.mp4',
+            description: '950 MB',
+            streamType: 'direct',
+            url: 'https://cdn.example/cam.mp4'
+        }
+    ];
+
+    // Deduplication removes identical URLs
+    const allRanked = SourceRanker.rankAndFilterStreams(sampleStreams);
+    assert.strictEqual(allRanked.length, 3, 'Duplicate URL must be collapsed');
+    assert.ok(allRanked.every(s => !s.url.endsWith('/cam.mp4') || s._rankMeta.isCam), 'CAM flagged in metadata');
+    assert.strictEqual(allRanked[allRanked.length - 1].url, 'https://cdn.example/cam.mp4', 'CAM sorted to bottom');
+
+    // Quality profile promotes 4K DV HDR10+ Remux Atmos to #1
+    const qRanked = SourceRanker.rankAndFilterStreams(sampleStreams, { prefs: { profile: 'quality', hideCam: true } });
+    assert.strictEqual(qRanked.length, 2, 'hideCam removes HDTS/CAM release');
+    assert.strictEqual(qRanked[0].url, 'https://cdn.example/remux.mkv');
+    assert.ok(qRanked[0]._rankMeta.hdrTags.includes('DV') && qRanked[0]._rankMeta.audioCodec === 'Atmos');
+
+    // Dual / Speed profile promotes 1.85 GB Dual Audio Hindi 1080p HEVC to #1
+    const dualRanked = SourceRanker.rankAndFilterStreams(sampleStreams, { prefs: { profile: 'dual', hideCam: true } });
+    assert.strictEqual(dualRanked[0].url, 'https://cdn.example/dual1080.mkv');
+    assert.strictEqual(SourceRanker.rankAndFilterStreams(sampleStreams, { prefs: { profile: 'speed', hideCam: true } })[0].url, 'https://cdn.example/dual1080.mkv');
+
+    // Chip filters
+    assert.strictEqual(SourceRanker.rankAndFilterStreams(sampleStreams, { filter: 'hdr' }).length, 1);
+    assert.strictEqual(SourceRanker.rankAndFilterStreams(sampleStreams, { filter: 'hindi' }).length, 1);
+    assert.strictEqual(SourceRanker.rankAndFilterStreams(sampleStreams, { filter: 'small', prefs: { hideCam: true } }).length, 1);
+
+    // HTML, Desktop/Android OTA manifest & Kitsu preset wiring
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/ota_manifest.json'), 'utf8'));
+    assert.ok(html.includes('<script src="source_ranker.js"></script>'));
+    assert.ok(html.includes('id="directStreamSortSelect"') && html.includes('id="directFiltersRow"') && html.includes('id="btnToggleHideCam"'));
+    assert.ok(html.includes('https://anime-kitsu.strem.fun/manifest.json'));
+    assert.ok(manifest.files.some(f => f.path === 'source_ranker.js'), 'OTA manifest must include source_ranker.js');
+});
+
+test('38. Cross-Device SyncEngine (AES-256-GCM Gist sync, non-destructive history merge & Trakt device flow)', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+
+    delete require.cache[require.resolve('../assets/sync_engine.js')];
+    const SyncEngine = require('../assets/sync_engine.js');
+
+    const store = {};
+    global.localStorage = {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: (k) => { delete store[k]; }
+    };
+
+    try {
+        // 1. WebCrypto AES-256-GCM encryption + decryption round-trip
+        const secretPayload = { watchHistory: [{ id: 'tt1160419', title: 'Dune' }], watchlist: [{ id: 'tt15239678' }] };
+        const enc = await SyncEngine.encryptPayload(secretPayload, 'my-strong-passphrase');
+        assert.strictEqual(enc.alg, 'PBKDF2-AES-256-GCM');
+        assert.ok(enc.ct && enc.iv && enc.salt);
+        const dec = await SyncEngine.decryptPayload(enc, 'my-strong-passphrase');
+        assert.strictEqual(dec.watchHistory[0].title, 'Dune');
+        await assert.rejects(() => SyncEngine.decryptPayload(enc, 'wrong-passphrase'), /Decryption failed/);
+
+        // 2. Non-destructive watchHistory merge (preserves per-episode progress across devices)
+        const localHist = [
+            {
+                id: 'tt10466872',
+                type: 'series',
+                title: 'Dune: Prophecy',
+                updatedAt: 2000,
+                episodesProgress: { S1E1: { season: 1, episode: 1, position: 600, updatedAt: 1800 } }
+            }
+        ];
+        const remoteHist = [
+            {
+                id: 'tt10466872',
+                type: 'series',
+                title: 'Dune: Prophecy',
+                updatedAt: 3000,
+                episodesProgress: {
+                    S1E1: { season: 1, episode: 1, position: 1200, updatedAt: 2900 },
+                    S1E2: { season: 1, episode: 2, position: 400, updatedAt: 3000 }
+                }
+            }
+        ];
+        const mergedHist = SyncEngine.mergeWatchHistory(localHist, remoteHist);
+        assert.strictEqual(mergedHist.length, 1);
+        assert.strictEqual(mergedHist[0].episodesProgress.S1E1.position, 1200);
+        assert.strictEqual(mergedHist[0].episodesProgress.S1E2.position, 400);
+
+        // 3. Mocked GitHub Gist encrypted create + two-way pull/merge
+        localStorage.setItem('livetv_watch_history', JSON.stringify(localHist));
+        localStorage.setItem('livetv_watchlist', JSON.stringify([{ id: 'tt1160419', title: 'Dune' }]));
+
+        const origFetch = global.fetch;
+        let savedGistContent = null;
+        global.fetch = async (url, init = {}) => {
+            if (url === 'https://api.github.com/gists' && init.method === 'POST') {
+                const bodyObj = JSON.parse(init.body);
+                savedGistContent = bodyObj.files['streamsutra-sync.json'].content;
+                return { ok: true, status: 201, json: async () => ({ id: 'gist_abc123' }) };
+            }
+            if (url === 'https://api.github.com/gists/gist_abc123' && (!init.method || init.method === 'GET')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ files: { 'streamsutra-sync.json': { content: savedGistContent } } })
+                };
+            }
+            if (url === 'https://api.github.com/gists/gist_abc123' && init.method === 'PATCH') {
+                const bodyObj = JSON.parse(init.body);
+                savedGistContent = bodyObj.files['streamsutra-sync.json'].content;
+                return { ok: true, status: 200, json: async () => ({ id: 'gist_abc123' }) };
+            }
+            if (url === 'https://api.trakt.tv/oauth/device/code') {
+                return { ok: true, status: 200, json: async () => ({ device_code: 'dev123', user_code: 'PAIR99', verification_url: 'https://trakt.tv/activate', interval: 5 }) };
+            }
+            if (url === 'https://api.trakt.tv/oauth/device/token') {
+                return { ok: true, status: 200, json: async () => ({ access_token: 'trakt_tok', refresh_token: 'trakt_ref', expires_in: 3600 }) };
+            }
+            if (url === 'https://api.trakt.tv/sync/watched/movies') {
+                return { ok: true, status: 200, json: async () => ([{ last_watched_at: '2026-12-20T10:00:00Z', movie: { title: 'Dune: Part Two', year: 2024, ids: { imdb: 'tt15239678', tmdb: 693134 } } }]) };
+            }
+            if (url === 'https://api.trakt.tv/sync/watched/shows') {
+                return { ok: true, status: 200, json: async () => ([]) };
+            }
+            if (url === 'https://api.trakt.tv/sync/watchlist') {
+                return { ok: true, status: 200, json: async () => (init.method === 'POST' ? {} : [{ listed_at: '2026-12-21T10:00:00Z', show: { title: 'Silo', year: 2023, ids: { imdb: 'tt14688458', tmdb: 125988 } } }]) };
+            }
+            if (url === 'https://api.trakt.tv/sync/history') {
+                return { ok: true, status: 200, json: async () => ({}) };
+            }
+            return { ok: false, status: 404, json: async () => ({}) };
+        };
+        try {
+            const created = await SyncEngine.syncWithGist({ token: 'ghp_test', passphrase: 'vault' });
+            assert.strictEqual(created.gistId, 'gist_abc123');
+            assert.strictEqual(created.encrypted, true);
+
+            // Simulate second device pulling encrypted gist and merging new local watchlist item
+            localStorage.setItem('livetv_watchlist', JSON.stringify([{ id: 'tt999000', title: 'Local Only' }]));
+            const synced = await SyncEngine.syncWithGist({ token: 'ghp_test', gistId: 'gist_abc123', passphrase: 'vault' });
+            assert.strictEqual(synced.merged.watchlist.length, 2, 'Two-way merge must keep both local and remote watchlist entries');
+
+            // 4. Trakt device auth + sync
+            const codeRes = await SyncEngine.startTraktDeviceAuth('trakt_client_1');
+            assert.strictEqual(codeRes.user_code, 'PAIR99');
+            const tokRes = await SyncEngine.pollTraktDeviceToken(codeRes.device_code, 'trakt_client_1');
+            assert.strictEqual(tokRes.authenticated, true);
+            const traktSync = await SyncEngine.syncWithTrakt();
+            assert.strictEqual(traktSync.pulledHistory, 1);
+            assert.strictEqual(traktSync.pulledWatchlist, 1);
+            assert.ok(JSON.parse(localStorage.getItem('livetv_watch_history')).some(h => h.imdbId === 'tt15239678'));
+            assert.ok(JSON.parse(localStorage.getItem('livetv_watchlist')).some(w => w.imdbId === 'tt14688458'));
+        } finally {
+            global.fetch = origFetch;
+        }
+
+        // 5. HTML & OTA manifest check
+        const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+        const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/ota_manifest.json'), 'utf8'));
+        assert.ok(html.includes('<script src="sync_engine.js"></script>'));
+        assert.ok(html.includes('id="gistSyncTokenInput"') && html.includes('id="btnSyncGistNow"') && html.includes('id="btnTraktPairDevice"'));
+        assert.ok(manifest.files.some(f => f.path === 'sync_engine.js'), 'OTA manifest must include sync_engine.js');
+    } finally {
+        delete global.localStorage;
+    }
+});
+
+test('39. Personal Media Server Engine (Jellyfin/Emby Direct Play, Series hydration & WebDAV/HTML directories)', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+
+    delete require.cache[require.resolve('../assets/media_server_engine.js')];
+    const MediaServerEngine = require('../assets/media_server_engine.js');
+
+    const store = {};
+    global.localStorage = {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: (k) => { delete store[k]; }
+    };
+
+    const origFetch = global.fetch;
+    global.fetch = async (url, init = {}) => {
+        if (url.endsWith('/Users/AuthenticateByName') && init.method === 'POST') {
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({ AccessToken: 'jf_tok_1', User: { Id: 'usr_99', Name: 'home' } })
+            };
+        }
+        if (url.includes('/Users/usr_99/Items?IncludeItemTypes=Movie') && url.includes('AnyProviderIdEquals=imdb.tt1160419')) {
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    Items: [{ Id: 'jf_m1', Name: 'Dune: Part One', Type: 'Movie', ProductionYear: 2021, ProviderIds: { Imdb: 'tt1160419' }, MediaSources: [{ Name: 'Dune.2160p.mkv', Container: 'mkv', Size: 8589934592 }] }]
+                })
+            };
+        }
+        if (url.includes('/Users/usr_99/Items?IncludeItemTypes=Movie')) {
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    Items: [{ Id: 'jf_m1', Name: 'Dune: Part One', Type: 'Movie', ProductionYear: 2021, ProviderIds: { Imdb: 'tt1160419' }, RunTimeTicks: 93000000000 }]
+                })
+            };
+        }
+        if (url.includes('/Users/usr_99/Items/jf_s1')) {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ Id: 'jf_s1', Name: 'Dune: Prophecy', Type: 'Series', ProductionYear: 2024 }) };
+        }
+        if (url.includes('/Shows/jf_s1/Seasons')) {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ Items: [{ Id: 'jf_sea1', IndexNumber: 1, Name: 'Season 1' }] }) };
+        }
+        if (url.includes('/Shows/jf_s1/Episodes')) {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ Items: [{ Id: 'jf_ep1', ParentIndexNumber: 1, IndexNumber: 1, Name: 'The Hidden Hand' }] }) };
+        }
+        if (url.startsWith('http://nas.local/webdav/')) {
+            return {
+                ok: true,
+                status: 207,
+                text: async () => `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+                    <d:response><d:href>/webdav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                    <d:response><d:href>/webdav/Movies/</d:href><d:propstat><d:prop><d:displayname>Movies</d:displayname><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                    <d:response><d:href>/webdav/Dune.mkv</d:href><d:propstat><d:prop><d:displayname>Dune.mkv</d:displayname><d:getcontentlength>41943040</d:getcontentlength></d:prop></d:propstat></d:response>
+                    <d:response><d:href>/webdav/readme.txt</d:href><d:propstat><d:prop><d:getcontentlength>100</d:getcontentlength></d:prop></d:propstat></d:response>
+                </d:multistatus>`
+            };
+        }
+        return { ok: false, status: 404, text: async () => '' };
+    };
+
+    try {
+        // 1. Jellyfin auth, library & series season/episode hydration + Direct Play matching
+        const jfSrv = await MediaServerEngine.addOrUpdateServer({
+            type: 'jellyfin',
+            name: 'Home Jellyfin',
+            baseUrl: 'http://nas.local:8096',
+            username: 'home',
+            password: 'pw'
+        });
+        assert.strictEqual(jfSrv.token, 'jf_tok_1');
+        assert.strictEqual(jfSrv.userId, 'usr_99');
+
+        const movies = await MediaServerEngine.fetchJellyfinLibrary(jfSrv, { kind: 'Movie' });
+        assert.strictEqual(movies.length, 1);
+        assert.ok(movies[0].mediaServerStreamUrl.includes('/Videos/jf_m1/stream?static=true'));
+
+        const seriesDet = await MediaServerEngine.fetchJellyfinSeriesDetails(jfSrv, 'jf_s1');
+        assert.strictEqual(seriesDet.seasonsList.length, 1);
+        assert.strictEqual(seriesDet.episodesBySeason[1][0].title, 'The Hidden Hand');
+        assert.ok(seriesDet.episodesBySeason[1][0].streamUrl.includes('/Videos/jf_ep1/stream?static=true'));
+
+        const matchedStreams = await MediaServerEngine.findMatchingStreams({ type: 'movie', imdbId: 'tt1160419', title: 'Dune: Part One' });
+        assert.strictEqual(matchedStreams.length, 1);
+        assert.strictEqual(matchedStreams[0].sizeBytes, 8589934592);
+
+        // 2. WebDAV PROPFIND + Basic Auth __hdrs decoration + non-video filtering
+        const davSrv = await MediaServerEngine.addOrUpdateServer({
+            type: 'webdav',
+            name: 'NAS WebDAV',
+            baseUrl: 'http://nas.local/webdav',
+            username: 'nasuser',
+            password: 'secret'
+        });
+        const entries = await MediaServerEngine.listWebDavDirectory(davSrv);
+        assert.strictEqual(entries.length, 2, 'Should keep Movies dir + Dune.mkv and skip self + readme.txt');
+        assert.strictEqual(entries[0].isDir, true);
+        assert.strictEqual(entries[1].name, 'Dune.mkv');
+        assert.ok(entries[1].playbackUrl.includes('__hdrs='), 'Protected WebDAV stream should embed Basic Auth headers for LibVLC');
+
+        // 3. HTML & OTA manifest wiring
+        const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+        const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/ota_manifest.json'), 'utf8'));
+        assert.ok(html.includes('<script src="media_server_engine.js"></script>'));
+        assert.ok(html.includes('id="mediaServerLibrarySection"') && html.includes('id="btnConnectMediaServer"'));
+        assert.ok(manifest.files.some(f => f.path === 'media_server_engine.js'), 'OTA manifest must include media_server_engine.js');
+    } finally {
+        global.fetch = origFetch;
+        delete global.localStorage;
+    }
+});
+
+test('40. ANR-free LibVLC detached teardown, off-UI-thread JNI controls, HLS reconnect profile & HUD status', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const ROOT = path.resolve(__dirname, '..');
+    const javaSrc = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+
+    // 1. Detached async player disposal prevents stop() on stalled sockets from freezing mVlcEngineExecutor or UI
+    assert.ok(javaSrc.includes('mVlcDisposeExecutor = Executors.newCachedThreadPool()'));
+    assert.ok(javaSrc.includes('detachingDisposeCurrentPlayer()') && javaSrc.includes('recreateVlcTextureView()'));
+    assert.ok(javaSrc.includes('mVlcDisposeExecutor.shutdownNow()'));
+    assert.ok(/void startVlcPlaybackInternal[\s\S]*?detachingDisposeCurrentPlayer\(\)/.test(javaSrc));
+    assert.ok(/void stopVlcPlayback[\s\S]*?detachingDisposeCurrentPlayer\(\)/.test(javaSrc));
+    assert.ok(javaSrc.includes('if (player != mVlcPlayer || player.isReleased()) return;'));
+
+    // 2. Track/volume/aspect/subtitle/onTrimMemory operations never invoke mVlcPlayer or mVlcMediaLock on UI thread
+    const vlcSetVolBlock = javaSrc.match(/public void vlcSetVolume\([\s\S]*?^\s{8}\}/m);
+    assert.ok(vlcSetVolBlock && vlcSetVolBlock[0].includes('mVlcEngineExecutor.execute') && !vlcSetVolBlock[0].includes('runOnUiThread'));
+    const vlcSetAudioBlock = javaSrc.match(/public boolean vlcSetAudioTrack\([\s\S]*?^\s{8}\}/m);
+    assert.ok(vlcSetAudioBlock && vlcSetAudioBlock[0].includes('mVlcEngineExecutor.execute') && !vlcSetAudioBlock[0].includes('runOnUiThread'));
+    const vlcSetSubBlock = javaSrc.match(/public boolean vlcSetSubtitleTrack\([\s\S]*?^\s{8}\}/m);
+    assert.ok(vlcSetSubBlock && vlcSetSubBlock[0].includes('mVlcEngineExecutor.execute') && !vlcSetSubBlock[0].includes('runOnUiThread'));
+    const aspectBlock = javaSrc.match(/private void applyVlcAspectLayout\(\)[\s\S]*?^\s{4}\}/m);
+    assert.ok(aspectBlock && aspectBlock[0].includes('mVlcEngineExecutor.execute'));
+    const attachSubBlock = javaSrc.match(/private void attachCachedSubtitleFile\([\s\S]*?^\s{4}\}/m);
+    assert.ok(attachSubBlock && attachSubBlock[0].includes('mVlcEngineExecutor.execute') && !attachSubBlock[0].includes('runOnUiThread'));
+    const trimBlock = javaSrc.match(/public void onTrimMemory\([\s\S]*?^\s{4}\}/m);
+    assert.ok(trimBlock && /runOnUiThread[\s\S]*?mVlcEngineExecutor\.execute[\s\S]*?synchronized\s*\(mVlcMediaLock\)/.test(trimBlock[0]));
+
+    // 3. HLS/DASH under vod-shield avoids blocking prefetch-buffer-size=65536
+    assert.ok(javaSrc.includes('media.addOption(":network-caching=5000")') && javaSrc.includes('media.addOption(":live-caching=3500")'));
+
+    // 4. Stats badge displays Reconnecting... instead of dropping from 100% to 0% during HLS reconnect
+    const netMatch = html.match(/window\.__webStreamNetStats = \{[\s\S]*?window\.resetStreamNetworkBadge = resetStreamNetworkBadge;/);
+    assert.ok(netMatch);
+    const badgeEl = { style: { display: 'none' }, textContent: '' };
+    const sandbox = {
+        document: {
+            body: { classList: { contains: () => false } },
+            getElementById: (id) => (id === 'streamNetworkBadge' ? badgeEl : null)
+        },
+        window: { __vlcNativeState: { active: true } },
+        currentPlayUrl: 'https://example.com/playlist.m3u8',
+        activeStreamSession: { displayTitle: 'Test' },
+        art: null,
+        video: null
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(netMatch[0], sandbox);
+    sandbox.window.onStreamNetworkStats({ bytesPerSec: 262144, downloadedPct: -1, bufferPct: 100 });
+    assert.strictEqual(badgeEl.textContent, '⬇ 256 KB/s • 100%');
+    sandbox.window.onStreamNetworkStats({ bytesPerSec: 0, downloadedPct: -1, bufferPct: -1, reconnecting: true });
+    assert.strictEqual(badgeEl.textContent, '⬇ 0 KB/s • Reconnecting...');
+});
+
+test('41. Dead-addon host cooldown speeds Next Episode, Subtitle Sync Offset & Chapters UI/Sync', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+    const StremioAddons = require('../assets/stremio_addons.js');
+    const javaSrc = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+    const css = fs.readFileSync(path.join(ROOT, 'assets/styles/app.css'), 'utf8');
+
+    // 1. Subtitle delay bridge methods wrapped in SecureNativeBridge & exposed to JS
+    assert.ok(javaSrc.includes('public boolean vlcSetSubtitleDelayMs(long delayMs)'));
+    assert.ok(javaSrc.includes('public long vlcGetSubtitleDelayMs()'));
+    assert.ok(javaSrc.includes('@JavascriptInterface public boolean vlcSetSubtitleDelayMs(String token, long delayMs)'));
+    assert.ok(javaSrc.includes('@JavascriptInterface public long vlcGetSubtitleDelayMs(String token)'));
+    assert.ok(javaSrc.includes('player.setSpuDelay('));
+
+    // 2. Chapters modal, seekbar markers, skip sync offset & subtitle sync UI wired cleanly
+    assert.ok(html.includes('id="subtitleSyncBar"') && html.includes('applySubtitleSyncOffset'));
+    assert.ok(html.includes('id="chaptersModal"') && html.includes('getCombinedVodChapters'));
+    assert.ok(html.includes('syncVodChapterMarkers') && html.includes('applyVodSkipSyncOffset'));
+    assert.ok(html.includes('id="btnServerBarChapters"') && html.includes('__pendingNextEpKey'));
+    assert.ok(css.includes('.ss-chapter-marker') && css.includes('.player-container.is-fullscreen .vod-skip-intro-btn'));
+
+    // 3. Dead addon abort does not retry secondary candidate IDs on same cooled host & returns healthy streams quickly
+    const origFetch = global.fetch;
+    const origLs = global.localStorage;
+    global.localStorage = createStorage();
+    const seenUrls = [];
+    try {
+        StremioAddons.saveAddons([
+            {
+                id: 'dead.addon',
+                name: 'DeadAddon',
+                manifestUrl: 'https://dead-addon.example/manifest.json',
+                baseUrl: 'https://dead-addon.example',
+                resources: ['stream'],
+                types: ['series'],
+                idPrefixes: ['tt', 'tmdb:'],
+                enabled: true
+            },
+            {
+                id: 'fast.addon',
+                name: 'FastAddon',
+                manifestUrl: 'https://fast-addon.example/manifest.json',
+                baseUrl: 'https://fast-addon.example',
+                resources: ['stream'],
+                types: ['series'],
+                idPrefixes: ['tt'],
+                enabled: true
+            }
+        ]);
+        global.fetch = async (url) => {
+            seenUrls.push(String(url));
+            if (String(url).includes('dead-addon.example')) {
+                const err = new Error('The operation was aborted due to timeout');
+                err.name = 'AbortError';
+                throw err;
+            }
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    streams: [{ name: 'Fast 1080p', url: 'https://cdn.fast.example/s1e2.m3u8' }]
+                })
+            };
+        };
+
+        const res1 = await StremioAddons.fetchStreams({ type: 'series', imdbId: 'tt0773262', tmdbId: '1405', season: 1, episode: 2, title: 'Dexter' });
+        assert.strictEqual(res1.directStreams.length, 1);
+        const deadCalls1 = seenUrls.filter(u => u.includes('dead-addon.example')).length;
+        assert.strictEqual(deadCalls1, 1, 'Should stop candidate loop immediately on dead addon timeout instead of retrying tmdb:');
+
+        seenUrls.length = 0;
+        const res2 = await StremioAddons.fetchStreams({ type: 'series', imdbId: 'tt0773262', tmdbId: '1405', season: 1, episode: 3, title: 'Dexter' });
+        assert.strictEqual(res2.directStreams.length, 1);
+        const deadCalls2 = seenUrls.filter(u => u.includes('dead-addon.example')).length;
+        assert.strictEqual(deadCalls2, 0, 'Recently timed-out addon host should be skipped immediately during 60s cooldown');
+    } finally {
+        global.fetch = origFetch;
+        global.localStorage = origLs;
+    }
+});
+
+test('42. Milestone 1-2 regression: AudioFocus/MediaKey bridge, VodRangeProxy headers/pool, EPG sort, HLS ctx reset, speed/double-tap UI, inFlightRequests & native-fetch-resolve', async () => {
+    const crypto = require('node:crypto');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const ROOT = path.resolve(__dirname, '..');
+
+    const mainJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const proxyJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/VodRangeProxy.java'), 'utf8');
+    const epgJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/EpgParser.java'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+    const addonsJs = fs.readFileSync(path.join(ROOT, 'assets/stremio_addons.js'), 'utf8');
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/ota_manifest.json'), 'utf8'));
+
+    // 1. MainActivity.java: AudioFocus, ACTION_AUDIO_BECOMING_NOISY, dispatchKeyEvent, TRIM_MEMORY_RUNNING_LOW, keep-alive drain, VodRangeProxy custom headers
+    assert.ok(mainJava.includes('AudioManager.ACTION_AUDIO_BECOMING_NOISY'), 'MainActivity must listen for ACTION_AUDIO_BECOMING_NOISY');
+    assert.ok(mainJava.includes('AudioManager.OnAudioFocusChangeListener') && mainJava.includes('AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK'), 'MainActivity must handle AudioFocus changes including ducking');
+    assert.ok(mainJava.includes('requestAppAudioFocus()') && mainJava.includes('abandonAppAudioFocus()'), 'MainActivity must manage audio focus lifecycle');
+    assert.ok(/if\s*\(!inPip\s*&&\s*!mIsInPiP\)\s*\{[\s\S]*?abandonAppAudioFocus\(\);/.test(mainJava), 'onPause must keep AudioFocus when entering PiP');
+    assert.ok(mainJava.includes('public boolean dispatchKeyEvent(KeyEvent event)') && mainJava.includes('KEYCODE_MEDIA_PLAY_PAUSE') && mainJava.includes('KEYCODE_CHANNEL_UP'), 'MainActivity must bridge hardware media/channel keys');
+    assert.ok(mainJava.includes('window.onNativeMediaAction('), 'MainActivity must dispatch onNativeMediaAction to JS');
+    assert.ok(mainJava.includes('level >= TRIM_MEMORY_RUNNING_LOW'), 'onTrimMemory must preserve WebView HTTP cache on TRIM_MEMORY_UI_HIDDEN');
+    assert.ok(mainJava.includes('drainAndCloseStream(conn.getErrorStream())'), 'MainActivity must drain error streams for HTTP keep-alive');
+    assert.ok(mainJava.includes('VodRangeProxy.probeRangeSupport(cleanUrl, finalUa, finalRef, finalCustomHdrs)')
+        && mainJava.includes('mVodRangeProxy.openSession(playSeq, cleanUrl, probe.resolvedUrl, finalUa, finalRef, finalCustomHdrs, probe.totalBytes)'),
+        'MainActivity must forward mLastVlcCustomHdrs into VodRangeProxy');
+
+    // 2. VodRangeProxy.java & EpgParser.java: header allowlist, redirect stripping, bounded ThreadPoolExecutor, socket tuning, EPG chronological sort
+    assert.ok(proxyJava.includes('parseSanitizedExtraHeaders') && proxyJava.includes('applyRequestHeaders'), 'VodRangeProxy must sanitize and apply extra headers');
+    assert.ok(proxyJava.includes('extractOriginKey') && proxyJava.includes('Authorization') && proxyJava.includes('Cookie'), 'VodRangeProxy must strip sensitive headers on cross-origin redirects');
+    assert.ok(proxyJava.includes('client.setTcpNoDelay(true)') && proxyJava.includes('client.setSendBufferSize(65536)'), 'VodRangeProxy must tune loopback socket options');
+    assert.ok(proxyJava.includes('new ThreadPoolExecutor(') && proxyJava.includes('new SynchronousQueue<>()') && proxyJava.includes('poolRejected'), 'VodRangeProxy must use bounded lookahead ThreadPoolExecutor');
+    assert.ok(!/mChunkExecutor\s*=\s*Executors\.newCachedThreadPool/.test(proxyJava), 'mChunkExecutor must not be an unbounded cached thread pool');
+    assert.ok(proxyJava.includes('volatile HttpURLConnection activeConn'), 'StreamingChunk must track activeConn for cancel()');
+    assert.ok(epgJava.includes('Collections.sort(') && epgJava.includes('Long.compare('), 'EpgParser.java must sort channel programmes chronologically');
+
+    // 3. assets/index.html: ctx.consecutiveFatalErrors fix, required DOM IDs, speed control, double-tap feedback, shortcutsModal & onNativeMediaAction
+    assert.ok(html.includes('ctx.consecutiveFatalErrors = 0;'), 'FRAG_BUFFERED must reset ctx.consecutiveFatalErrors');
+    assert.ok(!/(?<![.\w])consecutiveFatalErrors\s*=/.test(html), 'No bare global consecutiveFatalErrors assignment leak allowed');
+    for (const id of [
+        'detailModal', 'detailSheet', 'detailPlayBtn', 'detailPlayLabel', 'detailPlayProgress',
+        'detailWatchFromStartBtn', 'detailWatchlistBtn', 'detailSourcesBtn', 'detailTrailerBtn',
+        'seasonSelect', 'seasonTabs', 'episodesList', 'vodSkipIntroBtn', 'vodNextEpisodeCard',
+        'tidbApiKeyInput', 'btnSaveTidbKey', 'topNav', 'topTabLive', 'topTabMovies', 'topTabSeries',
+        'topTabLibrary', 'subtitleSyncBar', 'chaptersModal', 'btnServerBarChapters', 'streamNetworkBadge',
+        'playerDoubleTapFeedback', 'shortcutsModal'
+    ]) {
+        assert.ok(html.includes(`id="${id}"`), `index.html must preserve #${id}`);
+    }
+    assert.ok(html.includes("name: 'speed-sel'") && html.includes("tooltip: '1.0x'") && html.includes('currentPlaybackSpeed = 1.0'),
+        'index.html must include playback speed control and reset to 1.0x on launch');
+
+    // Runtime check for window.onNativeMediaAction: 'next'/'prev' only switch Live TV channels, never VOD episodes/chapters
+    const actionMatch = html.match(/window\.onNativeMediaAction = function\(action\) \{[\s\S]*?\n        \};/);
+    assert.ok(actionMatch, 'window.onNativeMediaAction definition must exist');
+    let nextCalls = 0;
+    let prevCalls = 0;
+    const actionSandbox = {
+        window: { __vlcNativeState: { active: false, paused: false } },
+        art: { isPauseManual: false, video: { paused: false, pause() { this.paused = true; }, play() { this.paused = false; }, __activeStreamCtx: { userPaused: false } } },
+        video: null,
+        activeStreamSession: { type: 'series', params: { type: 'series' } },
+        playNextChannel: () => { nextCalls++; },
+        playPrevChannel: () => { prevCalls++; },
+        updatePlayPauseUI: () => {},
+        showPlayFlash: () => {}
+    };
+    vm.createContext(actionSandbox);
+    vm.runInContext(actionMatch[0], actionSandbox);
+    actionSandbox.window.onNativeMediaAction('pause');
+    assert.strictEqual(actionSandbox.art.isPauseManual, true);
+    assert.strictEqual(actionSandbox.art.video.__activeStreamCtx.userPaused, true);
+    assert.strictEqual(actionSandbox.art.video.paused, true);
+    actionSandbox.window.onNativeMediaAction('next');
+    actionSandbox.window.onNativeMediaAction('prev');
+    assert.strictEqual(nextCalls, 0, 'next must not skip VOD episodes/chapters when activeStreamSession is active');
+    assert.strictEqual(prevCalls, 0, 'prev must not skip VOD episodes/chapters when activeStreamSession is active');
+    actionSandbox.activeStreamSession = null;
+    actionSandbox.window.onNativeMediaAction('next');
+    actionSandbox.window.onNativeMediaAction('prev');
+    assert.strictEqual(nextCalls, 1, 'next must switch Live TV channel when no VOD session is active');
+    assert.strictEqual(prevCalls, 1, 'prev must switch Live TV channel when no VOD session is active');
+
+    // 4. assets/stremio_addons.js: inFlightRequests deduplication + finally cleanup + streamsutra:native-fetch-resolve listener
+    assert.ok(addonsJs.includes('inFlightRequests'), 'stremio_addons.js must maintain inFlightRequests deduplication map');
+    assert.ok(addonsJs.includes("streamsutra:native-fetch-resolve"), 'stremio_addons.js must listen for streamsutra:native-fetch-resolve');
+
+    const origFetch = global.fetch;
+    const origLs = global.localStorage;
+    const origDoc = global.document;
+    const origWin = global.window;
+    const docListeners = {};
+    global.localStorage = createStorage();
+    global.document = {
+        addEventListener(name, fn) {
+            if (!docListeners[name]) docListeners[name] = [];
+            docListeners[name].push(fn);
+        }
+    };
+    global.window = {
+        AndroidBridge: {
+            fetchUrlAsync(reqId) {
+                setTimeout(() => {
+                    for (const fn of (docListeners['streamsutra:native-fetch-resolve'] || [])) {
+                        fn({ detail: { reqId, status: 200, body: JSON.stringify({ ok: true }) } });
+                    }
+                }, 10);
+            }
+        }
+    };
+    try {
+        delete require.cache[require.resolve('../assets/stremio_addons.js')];
+        const StremioAddons = require('../assets/stremio_addons.js');
+
+        // Verify streamsutra:native-fetch-resolve resolves __nativeFetchAsync
+        const nativeRes = await global.window.__nativeFetchAsync('https://addon.example/native-event.json', { timeoutMs: 3000 });
+        assert.strictEqual(nativeRes.status, 200);
+        assert.strictEqual(JSON.parse(nativeRes.body).ok, true);
+
+        // Verify inFlightRequests coalesces concurrent identical requests and cleans up in finally after failure
+        let fetchCount = 0;
+        let shouldFail = false;
+        global.fetch = async (url) => {
+            fetchCount++;
+            await new Promise(r => setTimeout(r, 25));
+            if (shouldFail) throw new Error('Transient network failure');
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({ streams: [{ name: 'Dedup 1080p', url: 'https://cdn.example/video.mp4' }] })
+            };
+        };
+        const dedupAddon = {
+            id: 'dedup.addon',
+            name: 'DedupAddon',
+            manifestUrl: 'https://dedup.example/manifest.json',
+            baseUrl: 'https://dedup.example',
+            resources: ['stream'],
+            types: ['movie'],
+            idPrefixes: ['tt'],
+            enabled: true
+        };
+        StremioAddons.saveAddons([dedupAddon]);
+        const [r1, r2] = await Promise.all([
+            StremioAddons.fetchStreams({ type: 'movie', imdbId: 'tt1111111', title: 'Dedup Test' }),
+            StremioAddons.fetchStreams({ type: 'movie', imdbId: 'tt1111111', title: 'Dedup Test' })
+        ]);
+        assert.strictEqual(fetchCount, 1, 'Concurrent identical stream requests must coalesce via inFlightRequests');
+        assert.strictEqual(r1.directStreams.length, 1);
+        assert.strictEqual(r2.directStreams.length, 1);
+
+        // Test finally cleanup on error: failed concurrent batch must not poison subsequent retry
+        shouldFail = true;
+        fetchCount = 0;
+        global.window.AndroidBridge = null;
+        await Promise.all([
+            StremioAddons.fetchStreams({ type: 'movie', imdbId: 'tt2222222', title: 'Retry Test' }),
+            StremioAddons.fetchStreams({ type: 'movie', imdbId: 'tt2222222', title: 'Retry Test' })
+        ]);
+        assert.strictEqual(fetchCount, 1, 'Failed concurrent batch should coalesce to 1 fetch');
+        shouldFail = false;
+        const retryRes = await StremioAddons.fetchStreams({ type: 'movie', imdbId: 'tt2222222', title: 'Retry Test' });
+        assert.strictEqual(fetchCount, 2, 'inFlightRequests must clean up in finally so retry executes');
+        assert.strictEqual(retryRes.directStreams.length, 1);
+    } finally {
+        global.fetch = origFetch;
+        global.localStorage = origLs;
+        global.document = origDoc;
+        global.window = origWin;
+    }
+
+    // 5. OTA manifest SHA-256 and byte sizes match all listed files in assets/
+    for (const entry of manifest.files) {
+        const buf = fs.readFileSync(path.join(ROOT, 'assets', entry.path));
+        const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+        assert.strictEqual(actualSha, entry.sha256, `OTA SHA-256 mismatch for ${entry.path}`);
+        assert.strictEqual(buf.length, entry.bytes, `OTA byte length mismatch for ${entry.path}`);
+    }
+});
+
+test('43. Gate 2 regression: Java lifecycle/proxy guards, native-timeout host cooldown & index.html player/modal invariants', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+
+    const mainJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const proxyJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/VodRangeProxy.java'), 'utf8');
+    const helperJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/HttpProxyHelper.java'), 'utf8');
+    const epgJava = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/EpgParser.java'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'assets/index.html'), 'utf8');
+
+    // 1. Android Java invariants
+    assert.ok(
+        mainJava.includes('level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW'),
+        'MainActivity.onTrimMemory must gate clearCache with level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW'
+    );
+    assert.ok(
+        mainJava.includes('!mLastVlcIsSeekable && !isVodBufferProfile(mLastVlcBufferProfile)'),
+        'MainActivity.onResume must check !mLastVlcIsSeekable && !isVodBufferProfile(mLastVlcBufferProfile)'
+    );
+    assert.ok(!mainJava.includes('.getContentLengthLong('), 'MainActivity must not call getContentLengthLong() directly');
+    assert.ok(!proxyJava.includes('.getContentLengthLong('), 'VodRangeProxy must not call getContentLengthLong() directly');
+    assert.ok(!epgJava.includes('.getContentLengthLong('), 'EpgParser must not call getContentLengthLong() directly');
+    const helperLengthMatches = helperJava.match(/\.getContentLengthLong\(/g) || [];
+    assert.strictEqual(helperLengthMatches.length, 1, 'getContentLengthLong() may appear only inside HttpProxyHelper.getContentLengthSafe');
+    assert.ok(
+        /static long getContentLengthSafe\(HttpURLConnection conn\)[\s\S]*?Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.N[\s\S]*?conn\.getContentLengthLong\(\)/.test(helperJava),
+        'HttpProxyHelper.getContentLengthSafe must guard conn.getContentLengthLong() with Build.VERSION.SDK_INT >= Build.VERSION_CODES.N'
+    );
+
+    assert.ok(
+        /StreamingChunk curChunk = nextChunk;[\s\S]*?boolean chunkFinished = false;[\s\S]*?finally\s*\{[\s\S]*?if\s*\(!chunkFinished\)\s*\{\s*curChunk\.cancel\(\);/.test(proxyJava),
+        'VodRangeProxy.handleClient must call curChunk.cancel() in finally when !chunkFinished'
+    );
+    assert.ok(
+        /openProxiedConnection\([\s\S]*?String initialOrigin = VodRangeProxy\.extractOriginKey\(urlStr\)/.test(helperJava)
+            && helperJava.includes('stripSensitiveCustomHeaders(')
+            && /if\s*\(!sameOrigin\s*&&\s*\("Authorization"\.equalsIgnoreCase\(key\)\s*\|\|\s*"Cookie"\.equalsIgnoreCase\(key\)\s*\|\|\s*"Referer"\.equalsIgnoreCase\(key\)\)\)/.test(helperJava),
+        'HttpProxyHelper.openProxiedConnection must track initialOrigin and strip Authorization/Cookie/Origin/Referer across cross-origin 3xx redirects'
+    );
+
+    // 2. assets/stremio_addons.js runtime test: native-timeout triggers host cooldown on subsequent fetchStreams
+    const origFetch = global.fetch;
+    const origLs = global.localStorage;
+    const origDoc = global.document;
+    const origWin = global.window;
+    const docListeners = {};
+    let fetchCalls = 0;
+    let bridgeCalls = 0;
+
+    global.localStorage = createStorage();
+    global.document = {
+        addEventListener(name, fn) {
+            if (!docListeners[name]) docListeners[name] = [];
+            docListeners[name].push(fn);
+        }
+    };
+    global.window = {
+        AndroidBridge: {
+            fetchUrlAsync(reqId) {
+                bridgeCalls++;
+                setTimeout(() => {
+                    for (const fn of (docListeners['streamsutra:native-fetch-resolve'] || [])) {
+                        fn({ detail: { reqId, status: -1, body: '' } });
+                    }
+                }, 5);
+            }
+        }
+    };
+    global.fetch = async () => {
+        fetchCalls++;
+        throw new TypeError('Failed to fetch');
+    };
+
+    try {
+        delete require.cache[require.resolve('../assets/stremio_addons.js')];
+        const SA = require('../assets/stremio_addons.js');
+        SA.saveAddons([{
+            id: 'native.timeout.addon',
+            name: 'NativeTimeoutAddon',
+            manifestUrl: 'https://dead-native.example/manifest.json',
+            baseUrl: 'https://dead-native.example',
+            resources: ['stream'],
+            types: ['movie'],
+            idPrefixes: ['tt'],
+            enabled: true
+        }]);
+
+        const firstRes = await SA.fetchStreams({ type: 'movie', imdbId: 'tt3333333', title: 'Native Timeout Test' });
+        assert.strictEqual(fetchCalls, 1, 'First fetchStreams should attempt WebView fetch once');
+        assert.strictEqual(bridgeCalls, 1, 'First fetchStreams should fall back to AndroidBridge.fetchUrlAsync once');
+        assert.ok(
+            firstRes.errors.some(e => /Native fetch timeout\/unreachable/i.test(e.error || '')),
+            'First fetchStreams should record native timeout/unreachable error'
+        );
+
+        fetchCalls = 0;
+        bridgeCalls = 0;
+        const secondRes = await SA.fetchStreams({ type: 'movie', imdbId: 'tt4444444', title: 'Native Cooldown Test' });
+        assert.strictEqual(fetchCalls, 0, 'Second immediate fetchStreams must skip cooled host without calling fetch');
+        assert.strictEqual(bridgeCalls, 0, 'Second immediate fetchStreams must skip cooled host without calling AndroidBridge');
+        assert.ok(
+            secondRes.errors.some(e => /Host cooldown active/i.test(e.error || '')),
+            'Second immediate fetchStreams should short-circuit via host cooldown'
+        );
+    } finally {
+        global.fetch = origFetch;
+        global.localStorage = origLs;
+        global.document = origDoc;
+        global.window = origWin;
+    }
+
+    // 3. assets/index.html invariants
+    const dismissMatch = html.match(/function dismissDockedPlayer\(\) \{[\s\S]*?\n        \}/);
+    assert.ok(dismissMatch, 'dismissDockedPlayer() must exist');
+    assert.ok(dismissMatch[0].includes('art.isPauseManual = true;'), 'dismissDockedPlayer() must set art.isPauseManual = true');
+    assert.ok(dismissMatch[0].includes('userPaused = true;'), 'dismissDockedPlayer() must set userPaused = true');
+    assert.ok(dismissMatch[0].includes('window.__vlcNativeState.paused = true;'), 'dismissDockedPlayer() must set __vlcNativeState.paused = true');
+
+    const pipMatch = html.match(/window\.onPiPChanged = function\(isInPiP\) \{[\s\S]*?\n        \};/);
+    assert.ok(pipMatch, 'window.onPiPChanged must exist');
+    assert.ok(
+        pipMatch[0].includes('const hasActiveSession = Boolean(')
+            && pipMatch[0].includes('currentChannel')
+            && pipMatch[0].includes('activeStreamSession')
+            && pipMatch[0].includes('window.__vlcNativeState && window.__vlcNativeState.active')
+            && /if\s*\(!isInPiP\s*&&\s*hasActiveSession\)\s*\{\s*showDockedPlayer\(\);/.test(pipMatch[0]),
+        'onPiPChanged(false) must guard showDockedPlayer() behind hasActiveSession'
+    );
+
+    assert.ok(
+        /if\s*\(isFullscreen\)\s*\{\s*if\s*\(typeof activeStreamSession === 'undefined'\s*\|\|\s*!activeStreamSession\)\s*\{[\s\S]*?ArrowUp[\s\S]*?PageUp[\s\S]*?ChannelUp[\s\S]*?ArrowDown[\s\S]*?PageDown[\s\S]*?ChannelDown/.test(html),
+        'setupEvents() fullscreen channel keys must be guarded against activeStreamSession'
+    );
+
+    assert.ok(!html.includes('closeActiveStreamPlayer'), 'closeActiveStreamPlayer must not appear anywhere in index.html');
+    assert.ok(
+        /document\.addEventListener\('streamsutra:close-stream',\s*\(\)\s*=>\s*\{\s*if\s*\(typeof stopActiveMediaStream === 'function'\)\s*stopActiveMediaStream\(false\);/.test(html),
+        'streamsutra:close-stream must call stopActiveMediaStream(false)'
+    );
+    assert.ok(
+        /document\.addEventListener\('streamsutra:handle-back',\s*\(\)\s*=>\s*\{\s*if\s*\(typeof window\.handleAndroidBack === 'function'\)\s*window\.handleAndroidBack\(\);/.test(html),
+        'streamsutra:handle-back must call window.handleAndroidBack()'
+    );
+    assert.ok(
+        /function openAudioModal\(\)\s*\{\s*if\s*\(typeof setHudZeroOverdraw === 'function'\)\s*setHudZeroOverdraw\(false\);/.test(html),
+        'openAudioModal() must call setHudZeroOverdraw(false)'
+    );
+    assert.ok(
+        /function openShortcutsModal\(\)\s*\{\s*if\s*\(typeof setHudZeroOverdraw === 'function'\)\s*setHudZeroOverdraw\(false\);/.test(html),
+        'openShortcutsModal() must call setHudZeroOverdraw(false)'
+    );
+});
+
+test('44. SSRF cloud-metadata/loopback-redirect guards & diagnostic log redaction across Android & Desktop', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '..');
+    const javaMain = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/MainActivity.java'), 'utf8');
+    const javaProxy = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/HttpProxyHelper.java'), 'utf8');
+    const javaRange = fs.readFileSync(path.join(ROOT, 'src/org/streamsutra/app/VodRangeProxy.java'), 'utf8');
+    const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+
+    // 1. Secret & presigned-URL redaction in Android AppLogger & Desktop writeLog
+    assert.ok(javaMain.includes('static String redactSecrets(String raw)') && javaMain.includes('final String safeMsg = redactSecrets(msg);'));
+    assert.ok(javaMain.includes('X-Amz-Signature') && javaMain.includes('[REDACTED]'));
+    assert.ok(mainJs.includes('function redactLogSecrets(raw)') && mainJs.includes('const cleanMsg = redactLogSecrets(rawMsg);'));
+
+    // 2. Post-DNS SSRF cloud metadata (169.254/16, fe80::/10) & external->loopback redirect checks
+    assert.ok(javaMain.includes('static boolean isSafeResolvedHttpDestination(String initialUrl, String targetUrl)'));
+    assert.ok(javaMain.includes('isBlockedMetadataHostLiteral(host)') && javaMain.includes('addr.isLinkLocalAddress()'));
+    assert.ok(javaProxy.includes('MainActivity.isSafeResolvedHttpDestination(urlStr, urlStr)'));
+    assert.ok(javaProxy.includes('MainActivity.isSafeResolvedHttpDestination(urlStr, nextUrl)'));
+    assert.ok(javaRange.includes('MainActivity.isSafeResolvedHttpDestination(cleanUrl, cur)'));
+    assert.ok(javaRange.includes('MainActivity.isSafeResolvedHttpDestination(session.originalUrl, cur)'));
 });

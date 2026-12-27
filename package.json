@@ -1,6 +1,6 @@
 {
   "name": "streamsutra",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "description": "StreamSutra — Multi-Platform BYOC Hybrid Media Player (Android & Desktop Linux)",
   "main": "main.js",
   "scripts": {

@@ -40,10 +40,30 @@ let httpServer = null;
 let serverPort = 0;
 let isInPiP = false;
 let normalBounds = null;
+let lastNormalBounds = null;
 let wasMaximized = false;
 let lastFetchHttpStatus = 0;
 let keepScreenOnId = null;
 let otaManager = null;
+let mainFrameLoaded = false;
+let windowStateSaveTimer = null;
+
+function extractStremioDeepLink(argv) {
+    if (!Array.isArray(argv)) return '';
+    for (const arg of argv) {
+        if (typeof arg === 'string' && /^stremio:\/\//i.test(arg.trim())) {
+            return arg.trim();
+        }
+    }
+    return '';
+}
+
+let pendingDeepLink = extractStremioDeepLink(process.argv);
+
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+    app.quit();
+}
 
 // 1. Persistent File Logger with Rotation and Spam Filtering
 const LOG_FILE = path.join(__dirname, 'streamsutra_debug.log');
@@ -95,9 +115,18 @@ function shouldFilterLog(source, msg) {
     return false;
 }
 
+function redactLogSecrets(raw) {
+    if (!raw) return '';
+    return String(raw)
+        .replace(/([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|__hdrs|token|access_token|refresh_token|api_key|apikey|password|passwd|secret|sig)=)[^&\s"']+/gi, '$1[REDACTED]')
+        .replace(/(\bAuthorization\b\s*[:=]\s*(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+        .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[REDACTED]');
+}
+
 function writeLog(source, msg) {
     if (!msg) return;
-    const cleanMsg = typeof msg === 'string' ? msg.trim() : String(msg);
+    const rawMsg = typeof msg === 'string' ? msg.trim() : String(msg);
+    const cleanMsg = redactLogSecrets(rawMsg);
     if (!cleanMsg || shouldFilterLog(source, cleanMsg)) return;
 
     const now = Date.now();
@@ -125,6 +154,16 @@ function writeLog(source, msg) {
 try {
     fs.appendFileSync(LOG_FILE, `\n=== StreamSutra Linux Session Started: ${new Date().toISOString()} ===\n`, 'utf8');
 } catch (e) {}
+
+process.on('uncaughtException', (err) => {
+    const msg = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+    writeLog('UncaughtException', msg);
+});
+
+process.on('unhandledRejection', (reason) => {
+    const msg = reason && (reason.stack || reason.message) ? (reason.stack || reason.message) : String(reason);
+    writeLog('UnhandledRejection', msg);
+});
 
 const MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -159,7 +198,7 @@ const ASSETS_DIR = path.join(__dirname, 'assets');
 let APP_SESSION = null;
 
 function readVersionMeta() {
-    let versionName = '1.5.5';
+    let versionName = '1.5.6';
     let versionCode = 11;
     try {
         const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
@@ -344,11 +383,17 @@ function startLocalServer() {
                 const ext = path.extname(filePath).toLowerCase();
                 const contentType = MIME_TYPES[ext] || 'application/octet-stream';
                 const etag = `W/"${stats.size.toString(16)}-${Math.trunc(stats.mtimeMs).toString(16)}"`;
+                const cleanRel = reqPath.replace(/^\/+/, '');
+                const isImmutableVendor = (cleanRel === 'hls.min.js' || cleanRel === 'artplayer.js');
+                const isOtaServed = Boolean(otaManager && otaManager.otaActive && otaManager.activePaths && otaManager.activePaths.has(cleanRel));
+                const cacheControl = (isImmutableVendor && !isOtaServed)
+                    ? 'public, max-age=3600'
+                    : 'no-cache';
                 const responseHeaders = {
                     'Content-Type': contentType,
                     'X-Content-Type-Options': 'nosniff',
                     'Referrer-Policy': 'no-referrer',
-                    'Cache-Control': 'no-cache',
+                    'Cache-Control': cacheControl,
                     'ETag': etag,
                     'Last-Modified': stats.mtime.toUTCString()
                 };
@@ -395,15 +440,122 @@ function startLocalServer() {
     });
 }
 
+function getWindowStatePath() {
+    return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+function clampBoundsToWorkArea(rawBounds) {
+    const fallbackWidth = 1280;
+    const fallbackHeight = 820;
+    const width = Number.isFinite(rawBounds.width) ? Math.max(400, Math.round(rawBounds.width)) : fallbackWidth;
+    const height = Number.isFinite(rawBounds.height) ? Math.max(300, Math.round(rawBounds.height)) : fallbackHeight;
+    const hasPos = Number.isFinite(rawBounds.x) && Number.isFinite(rawBounds.y);
+
+    let display;
+    try {
+        display = hasPos
+            ? screen.getDisplayMatching({ x: Math.round(rawBounds.x), y: Math.round(rawBounds.y), width, height })
+            : screen.getPrimaryDisplay();
+    } catch (e) {
+        display = null;
+    }
+    const workArea = (display && display.workArea) || { x: 0, y: 0, width: 1920, height: 1080 };
+    const clampedWidth = Math.max(400, Math.min(width, workArea.width));
+    const clampedHeight = Math.max(300, Math.min(height, workArea.height));
+
+    const result = {
+        width: clampedWidth,
+        height: clampedHeight,
+        isMaximized: Boolean(rawBounds.isMaximized)
+    };
+    if (hasPos) {
+        const maxX = workArea.x + Math.max(0, workArea.width - clampedWidth);
+        const maxY = workArea.y + Math.max(0, workArea.height - clampedHeight);
+        result.x = Math.min(Math.max(Math.round(rawBounds.x), workArea.x), maxX);
+        result.y = Math.min(Math.max(Math.round(rawBounds.y), workArea.y), maxY);
+    }
+    return result;
+}
+
+function loadWindowState() {
+    try {
+        const statePath = getWindowStatePath();
+        if (fs.existsSync(statePath)) {
+            const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+            if (parsed && typeof parsed === 'object') {
+                return clampBoundsToWorkArea(parsed);
+            }
+        }
+    } catch (e) {}
+    return clampBoundsToWorkArea({ width: 1280, height: 820, isMaximized: false });
+}
+
+function persistWindowStateNow() {
+    if (windowStateSaveTimer) {
+        clearTimeout(windowStateSaveTimer);
+        windowStateSaveTimer = null;
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+        let payload = null;
+        if (!isInPiP && !mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
+            const bounds = mainWindow.getBounds();
+            lastNormalBounds = bounds;
+            payload = {
+                x: bounds.x,
+                y: bounds.y,
+                width: bounds.width,
+                height: bounds.height,
+                isMaximized: false
+            };
+        } else if (isInPiP) {
+            const saved = normalBounds || lastNormalBounds;
+            if (saved) {
+                payload = {
+                    x: saved.x,
+                    y: saved.y,
+                    width: saved.width,
+                    height: saved.height,
+                    isMaximized: Boolean(wasMaximized)
+                };
+            }
+        } else if (mainWindow.isMaximized()) {
+            const base = lastNormalBounds || { width: 1280, height: 820 };
+            payload = {
+                ...(Number.isFinite(base.x) && Number.isFinite(base.y) ? { x: base.x, y: base.y } : {}),
+                width: base.width,
+                height: base.height,
+                isMaximized: true
+            };
+        }
+        if (payload) {
+            fs.mkdirSync(app.getPath('userData'), { recursive: true });
+            fs.writeFileSync(getWindowStatePath(), JSON.stringify(payload, null, 2), 'utf8');
+        }
+    } catch (e) {}
+}
+
+function scheduleWindowStateSave() {
+    if (windowStateSaveTimer) clearTimeout(windowStateSaveTimer);
+    windowStateSaveTimer = setTimeout(() => {
+        windowStateSaveTimer = null;
+        persistWindowStateNow();
+    }, 300);
+}
+
 /**
  * 3. Create the main application window
  */
 function createWindow() {
     const iconPath = path.join(ASSETS_DIR, 'icon.png');
+    const winState = loadWindowState();
+    mainFrameLoaded = false;
+    let loadFailRetries = 0;
+    let loadRetryTimer = null;
 
-    mainWindow = new BrowserWindow({
-        width: 1280,
-        height: 820,
+    const browserOpts = {
+        width: winState.width,
+        height: winState.height,
         minWidth: 400,
         minHeight: 300,
         title: 'StreamSutra',
@@ -422,7 +574,37 @@ function createWindow() {
             webviewTag: false,
             devTools: !app.isPackaged
         }
+    };
+    if (Number.isFinite(winState.x) && Number.isFinite(winState.y)) {
+        browserOpts.x = winState.x;
+        browserOpts.y = winState.y;
+    }
+
+    mainWindow = new BrowserWindow(browserOpts);
+    lastNormalBounds = {
+        ...(Number.isFinite(winState.x) && Number.isFinite(winState.y) ? { x: winState.x, y: winState.y } : {}),
+        width: winState.width,
+        height: winState.height
+    };
+    if (winState.isMaximized) {
+        mainWindow.maximize();
+    }
+
+    mainWindow.on('resize', () => {
+        if (!isInPiP && !mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
+            lastNormalBounds = mainWindow.getBounds();
+        }
+        scheduleWindowStateSave();
     });
+    mainWindow.on('move', () => {
+        if (!isInPiP && !mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
+            lastNormalBounds = mainWindow.getBounds();
+        }
+        scheduleWindowStateSave();
+    });
+    mainWindow.on('maximize', () => scheduleWindowStateSave());
+    mainWindow.on('unmaximize', () => scheduleWindowStateSave());
+    mainWindow.on('close', () => persistWindowStateNow());
 
     mainWindow.webContents.on('console-message', (event, ...args) => {
         let msg = '';
@@ -607,6 +789,37 @@ function createWindow() {
     });
 
     const appUrl = `http://127.0.0.1:${serverPort}/index.html`;
+
+    mainWindow.webContents.on('did-finish-load', () => {
+        mainFrameLoaded = true;
+        loadFailRetries = 0;
+        if (loadRetryTimer) {
+            clearTimeout(loadRetryTimer);
+            loadRetryTimer = null;
+        }
+        if (pendingDeepLink && mainWindow && !mainWindow.isDestroyed()) {
+            const uri = pendingDeepLink;
+            pendingDeepLink = '';
+            mainWindow.webContents.send('app:stremio-deep-link', uri);
+        }
+    });
+
+    mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        if (!isMainFrame || errorCode === -3) return;
+        writeLog('Load-Error', `Main frame failed to load (${errorCode}: ${errorDescription}) url=${validatedURL || appUrl}`);
+        if (loadFailRetries >= 3 || !mainWindow || mainWindow.isDestroyed()) return;
+        const delayMs = 400 * Math.pow(2, loadFailRetries);
+        loadFailRetries++;
+        if (loadRetryTimer) clearTimeout(loadRetryTimer);
+        loadRetryTimer = setTimeout(() => {
+            loadRetryTimer = null;
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                writeLog('Load-Recovery', `Retrying load (attempt ${loadFailRetries}/3)...`);
+                mainWindow.loadURL(appUrl);
+            }
+        }, delayMs);
+    });
+
     writeLog('App', `Loading ${appUrl}`);
     mainWindow.loadURL(appUrl);
 
@@ -625,6 +838,11 @@ function createWindow() {
     });
 
     mainWindow.on('closed', () => {
+        if (loadRetryTimer) {
+            clearTimeout(loadRetryTimer);
+            loadRetryTimer = null;
+        }
+        mainFrameLoaded = false;
         mainWindow = null;
     });
 }
@@ -700,6 +918,21 @@ function setupIPC() {
         event.returnValue = lastFetchHttpStatus;
     });
 
+    // CORS-free Asynchronous Fetch (non-blocking Electron IPC)
+    appIpc.handle('app:fetch-url-async', async (_event, payload = {}) => {
+        const { url, userAgent, referer, extraHeadersJson, timeoutMs } = payload || {};
+        try {
+            const res = await httpFetcher.fetchText(url, userAgent, referer, extraHeadersJson, timeoutMs);
+            const status = res.status || 0;
+            if (!res.body && res.error) {
+                writeLog('Bridge-Fetch-Async', `Fetch ${url} -> status=${status} err=${res.error}`);
+            }
+            return { status, body: res.body || '' };
+        } catch (err) {
+            return { status: 0, body: '' };
+        }
+    });
+
     // Streaming XMLTV EPG Parser (mirrors EpgParser.java)
     appIpc.on('app:parse-xmltv-sync', async (event, payload = {}) => {
         const { url, filterJson } = payload || {};
@@ -709,6 +942,17 @@ function setupIPC() {
         } catch (err) {
             writeLog('EPG', `Desktop XMLTV parse error: ${err.message}`);
             event.returnValue = '';
+        }
+    });
+
+    appIpc.handle('app:parse-xmltv-async', async (_event, payload = {}) => {
+        const { url, filterJson } = payload || {};
+        try {
+            const resultJson = await epgParser.parseXmltvFeedStreaming(url, filterJson);
+            return { status: resultJson ? 200 : 0, body: resultJson || '' };
+        } catch (err) {
+            writeLog('EPG', `Desktop XMLTV async parse error: ${err.message}`);
+            return { status: 0, body: '' };
         }
     });
 
@@ -1224,30 +1468,48 @@ function stopJioTvProcess() {
 }
 
 // 5. App Lifecycle
-app.whenReady().then(async () => {
-    try {
-        const verMeta = readVersionMeta();
-        otaManager = new DesktopOtaManager({
-            userDataDir: app.getPath('userData'),
-            bundledAssetsDir: ASSETS_DIR,
-            versionName: verMeta.versionName,
-            versionCode: verMeta.versionCode,
-            logger: writeLog
-        });
-        APP_SESSION = session.fromPartition('persist:streamsutra-main');
-        APP_SESSION.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
-        await startLocalServer();
-        setupIPC();
-        createWindow();
+if (gotTheLock) {
+    app.on('second-instance', (_event, argv) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            if (!mainWindow.isVisible()) mainWindow.show();
+            mainWindow.focus();
+        }
+        const deepLink = extractStremioDeepLink(argv);
+        if (deepLink) {
+            if (mainWindow && !mainWindow.isDestroyed() && mainFrameLoaded) {
+                mainWindow.webContents.send('app:stremio-deep-link', deepLink);
+            } else {
+                pendingDeepLink = deepLink;
+            }
+        }
+    });
 
-        app.on('activate', () => {
-            if (BrowserWindow.getAllWindows().length === 0) createWindow();
-        });
-    } catch (e) {
-        writeLog('Fatal', e.message);
-        app.quit();
-    }
-});
+    app.whenReady().then(async () => {
+        try {
+            const verMeta = readVersionMeta();
+            otaManager = new DesktopOtaManager({
+                userDataDir: app.getPath('userData'),
+                bundledAssetsDir: ASSETS_DIR,
+                versionName: verMeta.versionName,
+                versionCode: verMeta.versionCode,
+                logger: writeLog
+            });
+            APP_SESSION = session.fromPartition('persist:streamsutra-main');
+            APP_SESSION.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+            await startLocalServer();
+            setupIPC();
+            createWindow();
+
+            app.on('activate', () => {
+                if (BrowserWindow.getAllWindows().length === 0) createWindow();
+            });
+        } catch (e) {
+            writeLog('Fatal', e.message);
+            app.quit();
+        }
+    });
+}
 
 app.on('child-process-gone', (_event, details) => {
     writeLog('Process', `Child process gone: type=${details.type}, reason=${details.reason}, exitCode=${details.exitCode}`);

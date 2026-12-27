@@ -15,7 +15,10 @@
     <script src="stremio_addons.js"></script>
     <script src="discovery_engine.js"></script>
     <script src="franchise_engine.js"></script>
-    <!-- 4. Sources & Direct Embed Engine -->
+    <!-- 4. Source Ranker, Cloud Sync, Sources & Direct Embed Engine -->
+    <script src="source_ranker.js"></script>
+    <script src="sync_engine.js"></script>
+    <script src="media_server_engine.js"></script>
     <script src="sources_engine.js"></script>
     <link rel="stylesheet" href="styles/app.css">
     <style id="coreInvariantStyles">
@@ -35,6 +38,12 @@
         body.hud-zero-overdraw .player-play-flash,
         body.hud-zero-overdraw .aspect-toast,
         body.hud-zero-overdraw .channel-zap-badge,
+        body.hud-zero-overdraw .player-double-tap-feedback,
+        body.hud-zero-overdraw .stream-network-badge,
+        body.hud-zero-overdraw .vod-skip-intro-btn,
+        body.hud-zero-overdraw .vod-next-ep-card,
+        body.hud-zero-overdraw .recent-channels-tray,
+        body.hud-zero-overdraw .ott-fs-drawer,
         body.hud-zero-overdraw .player-container,
         body.hud-zero-overdraw #artplayerMount .art-bottom,
         body.hud-zero-overdraw #artplayerMount .art-control,
@@ -94,12 +103,13 @@
                     <button id="openSourceModalBtn" class="top-menu-item"><span>📡 Playlists, EPG &amp; Backups</span></button>
                     <button id="openAddonsMenuBtn" class="top-menu-item"><span>🧩 Stremio Addons &amp; Keys</span></button>
                     <div class="top-menu-divider"></div>
-                    <button id="toggleAutoNextMenuBtn" class="top-menu-item"><span>⏭ Auto-Skip &amp; Next</span><span class="top-menu-pill" id="autoNextMenuBadge">ON</span></button>
+                    <button id="toggleAutoNextMenuBtn" class="top-menu-item" style="display:none;"><span>⏭ Auto-Skip &amp; Next</span><span class="top-menu-pill" id="autoNextMenuBadge">ON</span></button>
                     <button id="toggleParentalMenuBtn" class="top-menu-item"><span>🔒 Parental Lock</span><span class="top-menu-pill off" id="parentalMenuBadge">OFF</span></button>
                     <div class="top-menu-divider"></div>
                     <button id="openLogBtn" class="top-menu-item"><span>📋 Diagnostic Logs</span></button>
+                    <button id="openShortcutsMenuBtn" class="top-menu-item"><span>⌨️ Keyboard Shortcuts</span><span class="top-menu-pill muted">?</span></button>
                     <button id="openFeedbackMenuBtn" class="top-menu-item"><span>🐞 Report Bug / Feedback</span></button>
-                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.5</span></button>
+                    <button id="openChangelogBtn" class="top-menu-item"><span>✨ About &amp; Updates</span><span class="top-menu-pill muted" id="aboutMenuVersionBadge">v1.5.6</span></button>
                 </div>
             </div>
         </div>
@@ -145,6 +155,9 @@
                     <div class="player-play-flash" id="playerPlayFlash" style="display: none;">
                         <span id="playerPlayFlashIcon">▶</span>
                     </div>
+
+                    <!-- DOUBLE-TAP SEEK FEEDBACK OVERLAY -->
+                    <div class="player-double-tap-feedback" id="playerDoubleTapFeedback" style="display: none;" aria-hidden="true"></div>
 
                     <!-- DIRECT NUMERIC REMOTE ZAP BADGE (Phase 1) -->
                     <div class="channel-zap-badge" id="channelZapBadge" style="display: none;">
@@ -557,6 +570,24 @@
                 <div class="library-franchises-grid" id="franchiseLibraryGrid"></div>
             </div>
 
+            <!-- Personal Media Servers Section (BYOC Jellyfin / Emby / WebDAV) -->
+            <div class="library-section" id="mediaServerLibrarySection">
+                <div class="rail-header">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <h3 class="rail-title">🗄️ Personal Media Servers</h3>
+                        <span class="rail-badge" id="mediaServerCount">0 servers</span>
+                    </div>
+                    <button class="franchise-chip-btn" id="btnConnectMediaServer">+ Connect Server</button>
+                </div>
+                <div id="mediaServerChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;"></div>
+                <div id="mediaServerModeBar" style="display:none;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+                    <button class="t-filter-chip active" data-ms-kind="Movie">🎬 Movies</button>
+                    <button class="t-filter-chip" data-ms-kind="Series">📺 TV Shows</button>
+                    <button class="t-filter-chip" data-ms-kind="Resume">⏳ Resume</button>
+                </div>
+                <div class="discovery-results-grid" id="mediaServerGrid"></div>
+            </div>
+
             <!-- My Favorite Channels Grid -->
             <div class="library-section" id="favoriteChannelsSection">
                 <div class="rail-header">
@@ -711,8 +742,28 @@
 
             <!-- Direct Streams Pane (DEFAULT ACTIVE) -->
             <div class="sources-pane active" id="paneDirectStreams">
-                <div style="font-size: 12px; color: #94a3b8; margin-bottom: 12px; line-height: 1.4;">
-                    ⚡ Tap <b>Play In-App</b> to stream instantly inside the app's player without any external client.
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+                    <div style="font-size: 11.5px; color: #94a3b8; line-height: 1.35; flex:1; min-width:170px;">
+                        ⚡ Smart-ranked from your installed addons &amp; servers.
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <select id="directStreamSortSelect" style="background:rgba(15,23,42,0.9);color:#e2e8f0;border:1px solid rgba(56,189,248,0.35);border-radius:8px;padding:4px 8px;font-size:11.5px;font-weight:600;">
+                            <option value="balanced">⚡ Balanced Rank</option>
+                            <option value="quality">🎬 Max Quality (4K/HDR)</option>
+                            <option value="speed">💨 Fast Start (&lt;2.5GB)</option>
+                            <option value="dual">🎧 Dual / Hindi First</option>
+                        </select>
+                        <button class="t-filter-chip" id="btnToggleHideCam" title="Hide CAM / TS / Screener releases" style="padding:4px 8px;font-size:11px;">🚫 No CAM</button>
+                    </div>
+                </div>
+                <div class="torrent-filters-row" id="directFiltersRow" style="margin-bottom:10px;">
+                    <button class="t-filter-chip active" data-q="all">All</button>
+                    <button class="t-filter-chip" data-q="4k">4K UHD</button>
+                    <button class="t-filter-chip" data-q="1080p">1080p</button>
+                    <button class="t-filter-chip" data-q="hdr">✨ DV/HDR</button>
+                    <button class="t-filter-chip" data-q="dual">🎧 Dual</button>
+                    <button class="t-filter-chip" data-q="hindi">🇮🇳 Hindi</button>
+                    <button class="t-filter-chip" data-q="small">💨 &lt;2.5GB</button>
                 </div>
                 <div class="streams-list" id="streamsList"></div>
             </div>
@@ -834,7 +885,7 @@
             <div class="modal-header">
                 <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
                     <span>✨ About StreamSutra</span>
-                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.5</span>
+                    <span id="aboutModalVersionBadge" style="font-size: 11px; background: #007aff; color: #fff; padding: 2px 7px; border-radius: 12px; font-weight: 700;">v1.5.6</span>
                 </div>
                 <button class="modal-close-btn" id="closeChangelogBtn">✕</button>
             </div>
@@ -856,16 +907,31 @@
                     </ul>
                 </div>
 
-                <!-- StreamSutra v1.5.5 Entry -->
+                <!-- StreamSutra v1.5.6 Entry -->
                 <div class="changelog-card active">
                     <div class="changelog-header">
-                        <span class="changelog-ver">StreamSutra v1.5.5</span>
+                        <span class="changelog-ver">StreamSutra v1.5.6</span>
                         <span class="changelog-tag tag-latest">LATEST UPDATE</span>
                         <span class="changelog-date">Dec 2026</span>
                     </div>
                     <ul class="changelog-list">
-                        <li><strong>Android WebView &amp; Bridge Security:</strong> Per-session 256-bit token-gated native bridge with top-frame-only injection, iframe sandboxing, stricter navigation/frame headers, and explicit origin checks on the HTTP/range stream proxies.</li>
-                        <li><strong>OTA &amp; Lifecycle Hardening:</strong> GitHub-pinned update URLs and redirect validation, byte-length + SHA-256 verification on boot and OTA staging, bounded diagnostics threads, and clean executor/WebView teardown.</li>
+                        <li><strong>ANR-Free LibVLC Reconnect &amp; Chapters:</strong> Detached background player disposal prevents stalled sockets from freezing the UI, adds interactive Chapters modal + timeline markers, Subtitle Sync offset (`-2s`..`+2s`), Skip Timing sync offset, and `Reconnecting...` HUD status.</li>
+                        <li><strong>Fast Next Episode Resolution:</strong> Cooldown &amp; per-addon deadline isolation stops unresponsive addons from blocking Next Episode, plus double-tap protection and playback speed controls.</li>
+                        <li><strong>AudioFocus, Desktop Polish &amp; Security Hardening:</strong> Added Android AudioFocus + hardware media keys, bounded proxy thread pool, Desktop async IPC/single-instance lock/window-state persistence, cloud-metadata/loopback-redirect SSRF guards, and diagnostic secret redaction.</li>
+                    </ul>
+                </div>
+
+                <!-- StreamSutra v1.5.5 Entry -->
+                <div class="changelog-card">
+                    <div class="changelog-header">
+                        <span class="changelog-ver">StreamSutra v1.5.5</span>
+                        <span class="changelog-date">Dec 2026</span>
+                    </div>
+                    <ul class="changelog-list">
+                        <li><strong>Personal Media Servers (Jellyfin / Emby / WebDAV LAN):</strong> Connect your own NAS or Jellyfin/Emby/WebDAV servers in <em>My Library</em> to browse Movies, TV Series, and NAS folders directly in-app and auto-match Direct Play streams inside any title.</li>
+                        <li><strong>Cross-Device Cloud Sync (Android ↔ Linux Desktop):</strong> End-to-end AES-256-GCM encrypted GitHub Gist sync (merges watch history, per-episode progress, watchlist, addons &amp; sagas without overwriting) plus Trakt.tv Device-Code OAuth pairing.</li>
+                        <li><strong>Smart Source Ranker &amp; AIOStreams Filtering:</strong> Deduplicates streams, parses resolution/HDR/DV/HEVC/Atmos/Dual-Audio/file-size tags, adds quality profiles (Balanced, Max Quality, Fast Start, Dual/Hindi) + No-CAM filter across Android &amp; Linux Desktop, plus Kitsu Anime catalog preset.</li>
+                        <li><strong>Android WebView &amp; Bridge Security + Async HTTP:</strong> Non-blocking 6-thread native HTTP &amp; XMLTV bridge eliminates addon lookup UI freezes, paired with progressive `VodRangeProxy` chunk streaming, 256-bit token-gated bridge, and sandboxed iframe hardening.</li>
                     </ul>
                 </div>
 
@@ -979,7 +1045,7 @@
                         <li><strong>IndexedDB Caching:</strong> Instant startup with browser-cached playlist and EPG metadata.</li>
                     </ul>
                 </div>
-                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.5</div>
+                <div id="otaStatusSummary" style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Bundle status: Built-in v1.5.6</div>
                 <div style="margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px;">
                     <button id="checkUpdateAboutBtn" class="btn-primary" style="width: 100%; padding: 11px; background: rgba(0, 210, 255, 0.14); border: 1px solid rgba(0, 210, 255, 0.4); color: #38bdf8; border-radius: 8px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;" onclick="closeChangelogModal(); checkForAppUpdate(true);">
                         <span>⚡</span>
@@ -1026,6 +1092,16 @@
                         <input type="url" id="customSubUrlInput" class="ott-source-input" placeholder="Paste direct subtitle URL (.srt / .vtt)" style="flex: 1; height: 34px; margin: 0; font-size: 11px;">
                         <button type="button" class="subtitle-action-btn" id="btnLoadCustomSubUrl" style="flex: 0 0 auto; min-width: 72px;">Load URL</button>
                     </div>
+                    <div class="sub-sync-bar" id="subtitleSyncBar">
+                        <span class="sub-sync-label">⏱ Subtitle Sync</span>
+                        <div class="sub-sync-controls">
+                            <button type="button" class="sub-sync-btn" data-sub-delta="-2000">-2s</button>
+                            <button type="button" class="sub-sync-btn" data-sub-delta="-500">-0.5s</button>
+                            <button type="button" class="sub-sync-btn is-reset" id="btnResetSubtitleSync" title="Reset subtitle sync offset"><span id="subtitleSyncValue">0.0s</span> ↺</button>
+                            <button type="button" class="sub-sync-btn" data-sub-delta="500">+0.5s</button>
+                            <button type="button" class="sub-sync-btn" data-sub-delta="2000">+2s</button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1051,7 +1127,79 @@
         </div>
     </div>
 
+    <!-- 13. CHAPTERS & SKIP TIMING MODAL -->
+    <div class="modal-overlay" id="chaptersModal">
+        <div class="modal-content" style="max-width: 440px;">
+            <div class="modal-header">
+                <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+                    <span>📖</span> Chapters &amp; Skip Timing
+                </div>
+                <button class="modal-close-btn" id="closeChaptersModalBtn">✕</button>
+            </div>
+            <div class="modal-body" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+                <div style="display: flex; gap: 8px;">
+                    <button type="button" class="subtitle-action-btn" id="btnPrevChapterStep">⏮ Prev Chapter</button>
+                    <button type="button" class="subtitle-action-btn" id="btnNextChapterStep">Next Chapter ⏭</button>
+                </div>
+                <div class="chapters-list" id="chaptersModalList">
+                    <div style="font-size: 12px; color: #94a3b8; padding: 8px;">No chapters or skip timestamps loaded yet.</div>
+                </div>
+                <div class="sub-sync-bar" id="skipSyncBar">
+                    <span class="sub-sync-label">⏭ Skip Timings Sync</span>
+                    <div class="sub-sync-controls">
+                        <button type="button" class="sub-sync-btn" data-skip-delta="-5">-5s</button>
+                        <button type="button" class="sub-sync-btn" data-skip-delta="-1">-1s</button>
+                        <button type="button" class="sub-sync-btn is-reset" id="btnResetSkipSync" title="Reset skip offset"><span id="skipSyncValue">0s</span> ↺</button>
+                        <button type="button" class="sub-sync-btn" data-skip-delta="1">+1s</button>
+                        <button type="button" class="sub-sync-btn" data-skip-delta="5">+5s</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 14. KEYBOARD SHORTCUTS MODAL -->
+    <div class="modal-overlay" id="shortcutsModal">
+        <div class="modal-content" style="max-width: 560px;">
+            <div class="modal-header">
+                <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+                    <span>⌨️</span> Keyboard &amp; Remote Shortcuts
+                </div>
+                <button class="modal-close-btn" id="closeShortcutsModalBtn">✕</button>
+            </div>
+            <div class="modal-body" style="padding: 14px;">
+                <div class="shortcuts-grid">
+                    <div class="shortcut-row"><span>Play / Pause</span><span class="shortcut-kbd"><kbd>Space</kbd><kbd>K</kbd></span></div>
+                    <div class="shortcut-row"><span>Seek -10s / +10s (VOD)</span><span class="shortcut-kbd"><kbd>J</kbd><kbd>L</kbd><kbd>←</kbd><kbd>→</kbd></span></div>
+                    <div class="shortcut-row"><span>Playback Speed</span><span class="shortcut-kbd"><kbd>[</kbd><kbd>]</kbd></span></div>
+                    <div class="shortcut-row"><span>Mute / Unmute</span><span class="shortcut-kbd"><kbd>M</kbd></span></div>
+                    <div class="shortcut-row"><span>Cycle Aspect Ratio</span><span class="shortcut-kbd"><kbd>A</kbd></span></div>
+                    <div class="shortcut-row"><span>Audio &amp; Subtitles</span><span class="shortcut-kbd"><kbd>C</kbd></span></div>
+                    <div class="shortcut-row"><span>Toggle Fullscreen</span><span class="shortcut-kbd"><kbd>F</kbd><kbd>F11</kbd></span></div>
+                    <div class="shortcut-row"><span>Picture-in-Picture</span><span class="shortcut-kbd"><kbd>P</kbd></span></div>
+                    <div class="shortcut-row"><span>Open in External VLC</span><span class="shortcut-kbd"><kbd>V</kbd></span></div>
+                    <div class="shortcut-row"><span>Recent Channels Tray</span><span class="shortcut-kbd"><kbd>R</kbd></span></div>
+                    <div class="shortcut-row"><span>Prev / Next Live Channel</span><span class="shortcut-kbd"><kbd>PgUp</kbd><kbd>PgDn</kbd></span></div>
+                    <div class="shortcut-row"><span>Channel Number Zap</span><span class="shortcut-kbd"><kbd>0</kbd>–<kbd>9</kbd></span></div>
+                    <div class="shortcut-row"><span>Focus Search</span><span class="shortcut-kbd"><kbd>/</kbd></span></div>
+                    <div class="shortcut-row"><span>Shortcuts Help</span><span class="shortcut-kbd"><kbd>?</kbd></span></div>
+                    <div class="shortcut-row"><span>Close Modal / Exit FS</span><span class="shortcut-kbd"><kbd>Esc</kbd></span></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script>
+        window.__pendingStremioDeepLinks = window.__pendingStremioDeepLinks || [];
+        document.addEventListener('streamsutra:stremio-deeplink', (e) => {
+            const uri = e && typeof e.detail === 'string' ? e.detail.trim() : '';
+            if (!uri) return;
+            if (typeof window.handleStremioDeepLink === 'function') {
+                window.handleStremioDeepLink(uri);
+            } else {
+                window.__pendingStremioDeepLinks.push(uri);
+            }
+        });
         // Forward all JavaScript console logs and unhandled exceptions to AndroidBridge Logger
         (function() {
             const origLog = console.log;
@@ -1344,6 +1492,7 @@
         }
 
         function openAudioModal() {
+            if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
             const modal = document.getElementById('audioTrackModal');
             const audioList = document.getElementById('audioTrackList');
             const subList = document.getElementById('subtitleTrackList');
@@ -1563,7 +1712,14 @@
                 let catText = '';
                 let streamText = '';
 
-                if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
+                if (typeof window.__nativeFetchAsync === 'function') {
+                    const [cNative, sNative] = await Promise.all([
+                        window.__nativeFetchAsync(catUrl, { timeoutMs: 12000 }),
+                        window.__nativeFetchAsync(streamUrl, { timeoutMs: 12000 })
+                    ]);
+                    catText = cNative.body || '';
+                    streamText = sNative.body || '';
+                } else if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
                     try {
                         catText = window.AndroidBridge.fetchUrl(catUrl);
                         streamText = window.AndroidBridge.fetchUrl(streamUrl);
@@ -1610,7 +1766,9 @@
 
                 const fetchJsonSafe = async (u) => {
                     let txt = '';
-                    if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
+                    if (typeof window.__nativeFetchAsync === 'function') {
+                        try { txt = (await window.__nativeFetchAsync(u, { timeoutMs: 12000 })).body || ''; } catch(e) {}
+                    } else if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
                         try { txt = window.AndroidBridge.fetchUrl(u); } catch(e) {}
                     }
                     if (!txt) {
@@ -1712,7 +1870,12 @@
             try {
                 const fetchText = async (u, tokenVal = '') => {
                     const hdrs = buildStalkerHeaders(tokenVal);
-                    if (window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithRequestHeaders === 'function') {
+                    if (typeof window.__nativeFetchAsync === 'function') {
+                        try {
+                            const res = await window.__nativeFetchAsync(u, { userAgent: magUa, referer: portal, extraHeaders: hdrs, timeoutMs: 10000 });
+                            if (res && res.body) return res.body;
+                        } catch(e) {}
+                    } else if (window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithRequestHeaders === 'function') {
                         try {
                             const txt = window.AndroidBridge.fetchUrlWithRequestHeaders(u, magUa, portal, JSON.stringify(hdrs));
                             if (txt) return txt;
@@ -1990,7 +2153,11 @@
                 tmdbApiKey: (window.TmdbEngine && window.TmdbEngine.getApiKey) ? window.TmdbEngine.getApiKey() : '',
                 tidbApiKey: (window.StremioAddons && window.StremioAddons.getTidbApiKey) ? window.StremioAddons.getTidbApiKey() : '',
                 customFranchises: (window.FranchiseEngine && window.FranchiseEngine.getCustomFranchises) ? window.FranchiseEngine.getCustomFranchises() : [],
-                pinnedFranchises: (window.FranchiseEngine && window.FranchiseEngine.getPinnedFranchises) ? window.FranchiseEngine.getPinnedFranchises() : []
+                pinnedFranchises: (window.FranchiseEngine && window.FranchiseEngine.getPinnedFranchises) ? window.FranchiseEngine.getPinnedFranchises() : [],
+                mediaServers: (window.MediaServerEngine && window.MediaServerEngine.getServers) ? window.MediaServerEngine.getServers() : [],
+                rankerPrefs: (window.SourceRanker && window.SourceRanker.getPrefs) ? window.SourceRanker.getPrefs() : null,
+                watchHistory: typeof getWatchHistory === 'function' ? getWatchHistory() : [],
+                watchlist: typeof getWatchlist === 'function' ? getWatchlist() : []
             };
             const jsonStr = JSON.stringify(payload, null, 2);
             if (window.AndroidBridge && window.AndroidBridge.copyToClipboard) {
@@ -2034,7 +2201,24 @@
                 if (Array.isArray(data.pinnedFranchises) && window.FranchiseEngine && window.FranchiseEngine.savePinnedFranchises) {
                     window.FranchiseEngine.savePinnedFranchises(data.pinnedFranchises);
                 }
+                if (Array.isArray(data.mediaServers) && window.MediaServerEngine && window.MediaServerEngine.saveServers) {
+                    window.MediaServerEngine.saveServers(data.mediaServers);
+                }
+                if (data.rankerPrefs && typeof data.rankerPrefs === 'object' && window.SourceRanker && window.SourceRanker.savePrefs) {
+                    window.SourceRanker.savePrefs(data.rankerPrefs);
+                }
+                if (Array.isArray(data.watchHistory) && window.SyncEngine) {
+                    const mergedHist = window.SyncEngine.mergeWatchHistory(getWatchHistory(), data.watchHistory);
+                    localStorage.setItem('livetv_watch_history', JSON.stringify(mergedHist));
+                }
+                if (Array.isArray(data.watchlist)) {
+                    const mergedWl = window.SyncEngine
+                        ? window.SyncEngine.mergeSnapshots({ watchlist: getWatchlist() }, { watchlist: data.watchlist }).watchlist
+                        : data.watchlist;
+                    localStorage.setItem('livetv_watchlist', JSON.stringify(mergedWl));
+                }
                 if (typeof renderStremioAddonsList === 'function') renderStremioAddonsList();
+                if (typeof renderLibraryPane === 'function') renderLibraryPane();
                 renderProfilesList();
                 renderChannels();
                 showAspectToast('✔ Backup restored successfully!');
@@ -2081,7 +2265,7 @@
                 let progCount = 0;
 
                 // 1. Prefer native streaming XmlPullParser on Android (prevents OOM on 25MB+ Threadfin X01.xml)
-                if (window.AndroidBridge && typeof window.AndroidBridge.parseXmltvToJson === 'function') {
+                if (typeof window.__nativeParseXmltvAsync === 'function' || (window.AndroidBridge && typeof window.AndroidBridge.parseXmltvToJson === 'function')) {
                     try {
                         const nowSec = Math.floor(Date.now() / 1000);
                         const tvgIds = [];
@@ -2096,7 +2280,9 @@
                             windowStart: nowSec - (6 * 3600),
                             windowEnd: nowSec + (48 * 3600)
                         });
-                        const nativeJsonStr = window.AndroidBridge.parseXmltvToJson(url, filterJson);
+                        const nativeJsonStr = (typeof window.__nativeParseXmltvAsync === 'function')
+                            ? await window.__nativeParseXmltvAsync(url, filterJson)
+                            : window.AndroidBridge.parseXmltvToJson(url, filterJson);
                         if (nativeJsonStr && nativeJsonStr.trim()) {
                             const parsed = JSON.parse(nativeJsonStr);
                             if (parsed && parsed.epg && typeof parsed.epg === 'object') {
@@ -2112,7 +2298,11 @@
                 // 2. Fallback to WebView DOMParser
                 if (!epgResult) {
                     let xmlText = '';
-                    if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
+                    if (typeof window.__nativeFetchAsync === 'function') {
+                        try {
+                            xmlText = (await window.__nativeFetchAsync(url, { timeoutMs: 15000 })).body || '';
+                        } catch (e) {}
+                    } else if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
                         try {
                             xmlText = window.AndroidBridge.fetchUrl(url);
                         } catch (e) {}
@@ -2250,8 +2440,8 @@
         let hls = null;
 
         // Initialize App with robust error shielding
-        const APP_VERSION = '1.5.5';
-        const WEB_BUILD = 12;
+        const APP_VERSION = '1.5.6';
+        const WEB_BUILD = 24;
         const UPDATE_REPO_API = 'https://api.github.com/repos/githubuser45566/streamsutra/releases/latest';
         const OTA_MANIFEST_API = 'https://api.github.com/repos/githubuser45566/streamsutra/contents/assets/ota_manifest.json';
         let __manualUpdateCheckInFlight = false;
@@ -2442,7 +2632,9 @@
             __manualUpdateCheckInFlight = false;
             try {
                 let raw = '';
-                if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
+                if (typeof window.__nativeFetchAsync === 'function') {
+                    try { raw = (await window.__nativeFetchAsync(UPDATE_REPO_API, { timeoutMs: 8000 })).body || ''; } catch(e) {}
+                } else if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
                     try { raw = window.AndroidBridge.fetchUrl(UPDATE_REPO_API); } catch(e) {}
                 }
                 if (!raw) {
@@ -2520,7 +2712,11 @@
                 if (typeof exitFullscreenUI === 'function') exitFullscreenUI(true);
             });
             document.addEventListener('streamsutra:close-stream', () => {
-                if (typeof closeActiveStreamPlayer === 'function') closeActiveStreamPlayer(true);
+                if (typeof stopActiveMediaStream === 'function') stopActiveMediaStream(false);
+                else if (typeof dismissDockedPlayer === 'function') dismissDockedPlayer();
+            });
+            document.addEventListener('streamsutra:handle-back', () => {
+                if (typeof window.handleAndroidBack === 'function') window.handleAndroidBack();
             });
             document.addEventListener('streamsutra:trigger-pip', () => {
                 if (typeof triggerPiP === 'function') triggerPiP();
@@ -2534,6 +2730,44 @@
                 if (u && window.AndroidBridge && window.AndroidBridge.openInVlc) {
                     window.AndroidBridge.openInVlc(u, t);
                 }
+            });
+            document.addEventListener('streamsutra:toggle-play', () => {
+                if (typeof window.onNativeMediaAction === 'function') window.onNativeMediaAction('play_pause');
+                else if (typeof togglePlayPause === 'function') togglePlayPause();
+            });
+            document.addEventListener('streamsutra:seek-delta', (e) => {
+                const delta = Number(e && e.detail);
+                if (isFinite(delta) && delta !== 0 && typeof isActiveVodPlayback === 'function' && isActiveVodPlayback()) {
+                    seekVodByDelta(delta);
+                }
+            });
+            document.addEventListener('streamsutra:toggle-mute', () => {
+                if (typeof toggleMutePlayback === 'function') toggleMutePlayback();
+            });
+            document.addEventListener('streamsutra:cycle-aspect', () => {
+                if (typeof cycleAspectRatio === 'function') cycleAspectRatio();
+            });
+            document.addEventListener('streamsutra:speed-delta', (e) => {
+                if (typeof cyclePlaybackSpeed === 'function') cyclePlaybackSpeed(e ? e.detail : 0);
+            });
+            document.addEventListener('streamsutra:open-audio-modal', () => {
+                if (typeof openAudioModal === 'function') openAudioModal();
+            });
+            document.addEventListener('streamsutra:focus-search', () => {
+                if (typeof focusActiveTabSearch === 'function') focusActiveTabSearch();
+            });
+            document.addEventListener('streamsutra:channel-next', () => {
+                if ((typeof activeStreamSession === 'undefined' || !activeStreamSession) && typeof playNextChannel === 'function') {
+                    playNextChannel();
+                }
+            });
+            document.addEventListener('streamsutra:channel-prev', () => {
+                if ((typeof activeStreamSession === 'undefined' || !activeStreamSession) && typeof playPrevChannel === 'function') {
+                    playPrevChannel();
+                }
+            });
+            document.addEventListener('streamsutra:toggle-shortcuts', () => {
+                if (typeof toggleShortcutsModal === 'function') toggleShortcutsModal();
             });
 
             try {
@@ -2639,8 +2873,14 @@
 
         async function fetchPlaylistTextFromNetwork(customUrl) {
             let text = '';
-            // 1. Try native Android bridge fetcher (completely bypasses CORS & Mixed Content for Local Network IPs)
-            if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
+            // 1. Try non-blocking native Android bridge fetcher (bypasses CORS & Mixed Content for Local Network IPs)
+            if (typeof window.__nativeFetchAsync === 'function') {
+                try {
+                    text = (await window.__nativeFetchAsync(customUrl, { timeoutMs: 12000 })).body || '';
+                } catch (e) {
+                    console.warn('Native async fetch error, falling back to fetch()', e);
+                }
+            } else if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
                 try {
                     text = window.AndroidBridge.fetchUrl(customUrl);
                 } catch (e) {
@@ -3520,7 +3760,7 @@
                     if (typeof updateWebViewNetworkBadge === 'function') updateWebViewNetworkBadge(vid);
                 });
                 hls.on(Hls.Events.FRAG_BUFFERED, () => {
-                    consecutiveFatalErrors = 0;
+                    ctx.consecutiveFatalErrors = 0;
                     clearStallHandoverTimer();
                     if (!channel && artPendingSeek > 2 && vid && isFinite(vid.currentTime) && vid.currentTime >= artPendingSeek - 5) {
                         artPendingSeek = 0;
@@ -3643,7 +3883,9 @@
             const linkUrl = `${channel.stalkerPortal}?type=itv&action=create_link&cmd=${encodeURIComponent(channel.rawCmd)}&series=&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml`;
             try {
                 let raw = '';
-                if (window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithRequestHeaders === 'function') {
+                if (typeof window.__nativeFetchAsync === 'function') {
+                    raw = (await window.__nativeFetchAsync(linkUrl, { userAgent: magUa, referer: channel.stalkerPortal, extraHeaders: hdrs, timeoutMs: 8000 })).body || '';
+                } else if (window.AndroidBridge && typeof window.AndroidBridge.fetchUrlWithRequestHeaders === 'function') {
                     raw = window.AndroidBridge.fetchUrlWithRequestHeaders(linkUrl, magUa, channel.stalkerPortal, JSON.stringify(hdrs));
                 } else {
                     const r = await fetch(linkUrl, { headers: hdrs });
@@ -3838,20 +4080,24 @@
         }
 
         function getLiveVodPlaybackPosition() {
-            if (!activeStreamSession || activeStreamSession.type === 'trailer') return 0;
+            if (typeof activeStreamSession !== 'undefined' && activeStreamSession && activeStreamSession.type === 'trailer') return 0;
+            const isStandaloneVod = Boolean(typeof art !== 'undefined' && art && art.option && art.option.isLive === false);
+            if ((typeof activeStreamSession === 'undefined' || !activeStreamSession) && !isStandaloneVod) return 0;
             if (window.__vlcNativeState && window.__vlcNativeState.active) {
                 return Math.max(0, Math.floor(window.__vlcNativeState.time || 0));
             }
-            const vid = (art && art.video) ? art.video : video;
+            const vid = (typeof art !== 'undefined' && art && art.video) ? art.video : (typeof video !== 'undefined' ? video : null);
             return (vid && isFinite(vid.currentTime)) ? Math.max(0, Math.floor(vid.currentTime)) : 0;
         }
 
         function getLiveVodDuration() {
-            if (!activeStreamSession || activeStreamSession.type === 'trailer') return 0;
+            if (typeof activeStreamSession !== 'undefined' && activeStreamSession && activeStreamSession.type === 'trailer') return 0;
+            const isStandaloneVod = Boolean(typeof art !== 'undefined' && art && art.option && art.option.isLive === false);
+            if ((typeof activeStreamSession === 'undefined' || !activeStreamSession) && !isStandaloneVod) return 0;
             if (window.__vlcNativeState && window.__vlcNativeState.active) {
                 return Math.max(0, Math.floor(window.__vlcNativeState.duration || 0));
             }
-            const vid = (art && art.video) ? art.video : video;
+            const vid = (typeof art !== 'undefined' && art && art.video) ? art.video : (typeof video !== 'undefined' ? video : null);
             return (vid && isFinite(vid.duration) && vid.duration > 0) ? Math.floor(vid.duration) : 0;
         }
 
@@ -3979,6 +4225,9 @@
                 window.__tidbSegments = window.__tidbSessionCache[sessionKey];
                 window.__tidbSessionKey = sessionKey;
                 window.__tidbState = window.__tidbSegments.length > 0 ? 'loaded' : 'empty';
+                syncVodChapterMarkers();
+                const chModal = document.getElementById('chaptersModal');
+                if (chModal && chModal.classList.contains('active')) renderChaptersModal();
                 updateVodSkipOverlays(getLiveVodPlaybackPosition(), getLiveVodDuration());
                 return;
             }
@@ -4011,6 +4260,9 @@
                     window.__tidbSessionCache[sessionKey] = window.__tidbSegments;
                 }
                 window.__tidbState = window.__tidbSegments.length > 0 ? 'loaded' : 'empty';
+                syncVodChapterMarkers();
+                const chModal = document.getElementById('chaptersModal');
+                if (chModal && chModal.classList.contains('active')) renderChaptersModal();
                 updateVodSkipOverlays(getLiveVodPlaybackPosition(), getLiveVodDuration());
             } catch (err) {
                 window.__tidbState = 'error';
@@ -4018,9 +4270,210 @@
             }
         }
 
+        function formatVodChapterTime(sec) {
+            const total = Math.max(0, Math.floor(Number(sec) || 0));
+            const h = Math.floor(total / 3600);
+            const m = Math.floor((total % 3600) / 60);
+            const s = total % 60;
+            if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+            return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        }
+
+        function getVodSkipOffsetSeconds(session) {
+            const key = getShowIntroPrefKey(session);
+            if (!key) return Number(window.__vodSkipOffsetSec || 0) || 0;
+            try {
+                const map = JSON.parse(localStorage.getItem('streamsutra_skip_sync_offset') || '{}');
+                const val = Number(map[key]);
+                if (isFinite(val) && val >= -120 && val <= 120) return val;
+            } catch (e) {}
+            return Number(window.__vodSkipOffsetSec || 0) || 0;
+        }
+
+        function applyVodSkipSyncOffset(deltaSec, reset = false) {
+            const cur = reset ? 0 : (getVodSkipOffsetSeconds(activeStreamSession) + Number(deltaSec || 0));
+            const clamped = Math.max(-120, Math.min(120, Math.round(cur)));
+            window.__vodSkipOffsetSec = clamped;
+            const key = getShowIntroPrefKey(activeStreamSession);
+            if (key) {
+                try {
+                    const map = JSON.parse(localStorage.getItem('streamsutra_skip_sync_offset') || '{}');
+                    if (clamped === 0) delete map[key];
+                    else map[key] = clamped;
+                    localStorage.setItem('streamsutra_skip_sync_offset', JSON.stringify(map));
+                } catch (e) {}
+            }
+            if (window.__vodOverlayState) {
+                window.__vodOverlayState.dismissedSegments = {};
+            }
+            const lbl = document.getElementById('skipSyncValue');
+            if (lbl) lbl.textContent = `${clamped > 0 ? '+' : ''}${clamped}s`;
+            syncVodChapterMarkers();
+            if (typeof renderChaptersModal === 'function') renderChaptersModal();
+            updateVodSkipOverlays(getLiveVodPlaybackPosition(), getLiveVodDuration());
+        }
+
+        function getCombinedVodChapters() {
+            const vlcChapters = Array.isArray(window.__vodChapters) ? window.__vodChapters : [];
+            const tidbRaw = Array.isArray(window.__tidbSegments) ? window.__tidbSegments : [];
+            const offset = getVodSkipOffsetSeconds(activeStreamSession);
+            const dur = getLiveVodDuration();
+            const merged = [];
+
+            vlcChapters.forEach((ch, idx) => {
+                if (!ch || typeof ch.startSec !== 'number') return;
+                merged.push({
+                    key: ch.key || `vlc:${idx}:${Math.round(ch.startSec)}`,
+                    name: ch.name && ch.name.trim() ? ch.name.trim() : `Chapter ${idx + 1}`,
+                    startSec: Math.max(0, ch.startSec),
+                    endSec: ch.endSec > ch.startSec ? ch.endSec : 0,
+                    kind: ch.kind || 'chapter',
+                    source: 'vlc'
+                });
+            });
+
+            tidbRaw.forEach((seg, idx) => {
+                if (!seg || typeof seg.startSec !== 'number') return;
+                const adjStart = Math.max(0, seg.startSec + offset);
+                const adjEnd = seg.endSec != null ? Math.max(adjStart + 1, seg.endSec + offset) : (dur > adjStart ? dur : 0);
+                merged.push({
+                    key: seg.key || `tidb:${seg.kind || 'seg'}:${idx}`,
+                    name: seg.name || 'Skip Segment',
+                    startSec: adjStart,
+                    endSec: adjEnd,
+                    kind: seg.kind || 'intro',
+                    source: 'theintrodb'
+                });
+            });
+
+            merged.sort((a, b) => a.startSec - b.startSec);
+            return merged;
+        }
+
+        function syncVodChapterMarkers() {
+            if (typeof document === 'undefined') return;
+            const chapters = getCombinedVodChapters();
+            const chip = typeof document.getElementById === 'function' ? document.getElementById('btnServerBarChapters') : null;
+            if (chip) {
+                chip.innerHTML = chapters.length > 0
+                    ? `<span>📖</span><span>Chapters (${chapters.length})</span>`
+                    : `<span>📖</span><span>Chapters</span>`;
+            }
+            const progressInner = typeof document.querySelector === 'function'
+                ? document.querySelector('#artplayerMount .art-control-progress-inner')
+                : null;
+            if (!progressInner) return;
+            progressInner.querySelectorAll('.ss-chapter-marker').forEach(el => el.remove());
+            const dur = getLiveVodDuration();
+            if (!(dur > 0) || chapters.length === 0) return;
+            chapters.forEach(ch => {
+                if (ch.startSec <= 0 || ch.startSec >= dur) return;
+                const pct = Math.min(99.5, Math.max(0.5, (ch.startSec / dur) * 100));
+                const tick = document.createElement('span');
+                tick.className = `ss-chapter-marker kind-${ch.kind || 'chapter'}`;
+                tick.style.left = `${pct.toFixed(2)}%`;
+                tick.title = `${ch.name} (${formatVodChapterTime(ch.startSec)})`;
+                progressInner.appendChild(tick);
+            });
+        }
+
+        function renderChaptersModal() {
+            const listEl = document.getElementById('chaptersModalList');
+            const syncValEl = document.getElementById('skipSyncValue');
+            const offset = getVodSkipOffsetSeconds(activeStreamSession);
+            if (syncValEl) syncValEl.textContent = `${offset > 0 ? '+' : ''}${offset}s`;
+            if (!listEl) return;
+            const chapters = getCombinedVodChapters();
+            const pos = getLiveVodPlaybackPosition();
+            if (chapters.length === 0) {
+                listEl.innerHTML = '<div style="font-size: 12px; color: #94a3b8; padding: 8px;">No embedded container chapters or TheIntroDB skip markers for this stream.</div>';
+                return;
+            }
+            listEl.innerHTML = '';
+            chapters.forEach((ch, idx) => {
+                const nextStart = (idx + 1 < chapters.length) ? chapters[idx + 1].startSec : Infinity;
+                const segEnd = ch.endSec > ch.startSec ? ch.endSec : nextStart;
+                const isCur = pos >= ch.startSec && pos < segEnd;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'chapter-row' + (isCur ? ' active' : '');
+                const badge = ch.source === 'theintrodb' ? '⏭ ' : '📖 ';
+                const endLabel = ch.endSec > ch.startSec ? ` – ${formatVodChapterTime(ch.endSec)}` : '';
+                btn.innerHTML = `<span class="chapter-row-title">${badge}${escapeHtml(ch.name)}</span><span class="chapter-row-time">${formatVodChapterTime(ch.startSec)}${endLabel}</span>`;
+                btn.addEventListener('click', () => {
+                    seekVodToSeconds(ch.startSec);
+                    const modal = document.getElementById('chaptersModal');
+                    if (modal) modal.classList.remove('active');
+                    showAspectToast(`📖 ${ch.name} (${formatVodChapterTime(ch.startSec)})`);
+                });
+                listEl.appendChild(btn);
+            });
+        }
+
+        function openChaptersModal() {
+            const modal = document.getElementById('chaptersModal');
+            if (!modal) return;
+            renderChaptersModal();
+            modal.classList.add('active');
+        }
+
+        function stepVodChapter(dir) {
+            const chapters = getCombinedVodChapters();
+            if (chapters.length === 0) {
+                showAspectToast('No chapters available for this stream');
+                return;
+            }
+            const pos = getLiveVodPlaybackPosition();
+            let target = null;
+            if (dir > 0) {
+                target = chapters.find(ch => ch.startSec > pos + 2);
+            } else {
+                const prevs = chapters.filter(ch => ch.startSec < Math.max(0, pos - 3));
+                target = prevs.length > 0 ? prevs[prevs.length - 1] : chapters[0];
+            }
+            if (!target) {
+                showAspectToast(dir > 0 ? 'At last chapter' : 'At first chapter');
+                return;
+            }
+            seekVodToSeconds(target.startSec);
+            showAspectToast(`📖 ${target.name} (${formatVodChapterTime(target.startSec)})`);
+            const modal = document.getElementById('chaptersModal');
+            if (modal && modal.classList.contains('active')) renderChaptersModal();
+        }
+
+        function applySubtitleSyncOffset(deltaMs, reset = false) {
+            const cur = Number(window.__subtitleSyncOffsetMs || 0) || 0;
+            const next = reset ? 0 : Math.max(-120000, Math.min(120000, cur + Number(deltaMs || 0)));
+            const deltaSec = (next - cur) / 1000;
+            window.__subtitleSyncOffsetMs = next;
+            const valEl = document.getElementById('subtitleSyncValue');
+            if (valEl) valEl.textContent = `${next > 0 ? '+' : ''}${(next / 1000).toFixed(1)}s`;
+            if (window.__vlcNativeState && window.__vlcNativeState.active) {
+                if (window.AndroidBridge && typeof window.AndroidBridge.vlcSetSubtitleDelayMs === 'function') {
+                    window.AndroidBridge.vlcSetSubtitleDelayMs(next);
+                }
+            } else if (deltaSec !== 0) {
+                const vid = (art && art.video) ? art.video : video;
+                if (vid && vid.textTracks) {
+                    for (let i = 0; i < vid.textTracks.length; i++) {
+                        const cues = vid.textTracks[i] && vid.textTracks[i].cues;
+                        if (!cues) continue;
+                        for (let j = 0; j < cues.length; j++) {
+                            try {
+                                cues[j].startTime = Math.max(0, cues[j].startTime + deltaSec);
+                                cues[j].endTime = Math.max(cues[j].startTime + 0.1, cues[j].endTime + deltaSec);
+                            } catch (e) {}
+                        }
+                    }
+                }
+            }
+            showAspectToast(`⏱ Subtitle sync: ${next > 0 ? '+' : ''}${(next / 1000).toFixed(1)}s`);
+        }
+
         window.onNativeVlcChapters = function (chapters) {
             if (!Array.isArray(chapters)) {
                 window.__vodChapters = [];
+                syncVodChapterMarkers();
                 return;
             }
             window.__vodChapters = chapters
@@ -4034,6 +4487,9 @@
                     kind: ch.kind || 'chapter',
                     source: 'vlc'
                 }));
+            syncVodChapterMarkers();
+            const chModal = document.getElementById('chaptersModal');
+            if (chModal && chModal.classList.contains('active')) renderChaptersModal();
             updateVodSkipOverlays(getLiveVodPlaybackPosition(), getLiveVodDuration());
         };
 
@@ -4062,7 +4518,15 @@
             const st = window.__vodOverlayState || {};
             const dismissedMap = st.dismissedSegments || (st.dismissedSegments = {});
             const autoSkippedMap = st.autoSkippedSegments || (st.autoSkippedSegments = {});
-            const tidbSegments = Array.isArray(window.__tidbSegments) ? window.__tidbSegments : [];
+            const skipOffset = (typeof getVodSkipOffsetSeconds === 'function') ? getVodSkipOffsetSeconds(activeStreamSession) : 0;
+            const rawTidbSegments = Array.isArray(window.__tidbSegments) ? window.__tidbSegments : [];
+            const tidbSegments = skipOffset !== 0
+                ? rawTidbSegments.map(seg => (!seg ? seg : {
+                    ...seg,
+                    startSec: Math.max(0, Number(seg.startSec || 0) + skipOffset),
+                    endSec: seg.endSec != null ? Math.max(0, Number(seg.endSec) + skipOffset) : null
+                }))
+                : rawTidbSegments;
             const vlcChapters = Array.isArray(window.__vodChapters) ? window.__vodChapters : [];
             // Prioritize community TheIntroDB timestamps, followed by native container chapters
             const allSegments = [...tidbSegments, ...vlcChapters];
@@ -4328,13 +4792,19 @@
             const dlPct = Number(stats.downloadedPct);
             if (isFinite(dlPct) && dlPct >= 0) {
                 const clamped = Math.min(100, Math.max(0, dlPct));
-                return `${clamped < 10 ? clamped.toFixed(1) : Math.round(clamped)}%`;
+                const txt = `${clamped < 10 ? clamped.toFixed(1) : Math.round(clamped)}%`;
+                window.__lastStreamNetPctText = txt;
+                return txt;
             }
             const bufPct = Number(stats.bufferPct);
             if (isFinite(bufPct) && bufPct >= 0) {
                 const clampedBuf = Math.min(100, Math.max(0, bufPct));
-                return `${Math.round(clampedBuf)}%`;
+                const txt = `${Math.round(clampedBuf)}%`;
+                window.__lastStreamNetPctText = txt;
+                return txt;
             }
+            if (stats.reconnecting) return 'Reconnecting...';
+            if (stats.buffering) return window.__lastStreamNetPctText || 'Buffering...';
             return '0%';
         }
 
@@ -4362,6 +4832,7 @@
 
         function resetStreamNetworkBadge() {
             window.__webStreamNetStats = { bytesPerSec: 0, downloadedBytes: 0, lastFragAt: 0 };
+            window.__lastStreamNetPctText = '';
             const badge = document.getElementById('streamNetworkBadge');
             if (badge) {
                 badge.style.display = 'none';
@@ -4746,6 +5217,7 @@
                 hideOverlay();
                 updatePlayPauseUI(false);
                 syncVlcViewportBounds();
+                if (typeof syncVodChapterMarkers === 'function') syncVodChapterMarkers();
                 if (vid) {
                     try {
                         vid.dispatchEvent(new Event('loadedmetadata'));
@@ -4873,12 +5345,150 @@
             return false;
         }
 
+        const PLAYBACK_SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+        let currentPlaybackSpeed = 1.0;
+
+        function formatSpeedLabel(rate) {
+            const r = Number(rate) || 1.0;
+            if (Math.abs(r - 1.0) < 0.01) return '1.0x';
+            if (Math.abs(r - 2.0) < 0.01) return '2.0x';
+            return `${r}x`;
+        }
+
+        function setPlaybackSpeed(rate, silent = false) {
+            const parsed = Number(rate);
+            const clamped = isFinite(parsed) ? Math.max(0.5, Math.min(2.0, Math.round(parsed * 100) / 100)) : 1.0;
+            currentPlaybackSpeed = clamped;
+            if (window.__vlcNativeState) {
+                window.__vlcNativeState.rate = clamped;
+            }
+            const targetVid = (art && art.video) ? art.video : video;
+            if (targetVid) {
+                try { targetVid.playbackRate = clamped; } catch (e) {}
+            } else if (window.__vlcNativeState && window.__vlcNativeState.active
+                && window.AndroidBridge && typeof window.AndroidBridge.vlcSetRate === 'function') {
+                window.AndroidBridge.vlcSetRate(clamped);
+            }
+            const label = formatSpeedLabel(clamped);
+            if (art && art.setting && typeof art.setting.update === 'function') {
+                try {
+                    art.setting.update({
+                        name: 'speed-sel',
+                        html: '⏩ Playback Speed',
+                        tooltip: label,
+                        selector: PLAYBACK_SPEEDS.map(s => ({
+                            default: Math.abs(s - clamped) < 0.01,
+                            html: `${formatSpeedLabel(s)}${Math.abs(s - 1.0) < 0.01 ? ' (Normal)' : ''}`,
+                            value: s
+                        })),
+                        onSelect(item) {
+                            setPlaybackSpeed(item.value);
+                            return item.html;
+                        }
+                    });
+                } catch (e) {}
+            }
+            if (!silent) {
+                const msg = `⏩ Speed: ${label}`;
+                if (art && art.notice) art.notice.show = msg;
+                else showAspectToast(msg);
+            }
+        }
+        window.setPlaybackSpeed = setPlaybackSpeed;
+
+        function cyclePlaybackSpeed(dirOrReset) {
+            if (dirOrReset === 'reset') {
+                setPlaybackSpeed(1.0);
+                return;
+            }
+            const delta = Number(dirOrReset);
+            if (!isFinite(delta) || delta === 0) return;
+            let nearestIdx = 0;
+            let bestDiff = Infinity;
+            PLAYBACK_SPEEDS.forEach((s, i) => {
+                const d = Math.abs(s - currentPlaybackSpeed);
+                if (d < bestDiff) {
+                    bestDiff = d;
+                    nearestIdx = i;
+                }
+            });
+            const nextIdx = Math.max(0, Math.min(PLAYBACK_SPEEDS.length - 1, nearestIdx + (delta > 0 ? 1 : -1)));
+            setPlaybackSpeed(PLAYBACK_SPEEDS[nextIdx]);
+        }
+        window.cyclePlaybackSpeed = cyclePlaybackSpeed;
+
+        function isActiveVodPlayback() {
+            if (typeof activeStreamSession !== 'undefined' && activeStreamSession && activeStreamSession.type !== 'trailer') {
+                return true;
+            }
+            if (art && art.option && art.option.isLive === false) return true;
+            return false;
+        }
+        window.isActiveVodPlayback = isActiveVodPlayback;
+
+        let doubleTapFeedbackTimer = null;
+        function showDoubleTapFeedback(zone, label) {
+            const el = document.getElementById('playerDoubleTapFeedback');
+            if (!el || (document.body && document.body.classList.contains('is-pip'))) return;
+            el.classList.remove('is-left', 'is-right', 'is-center', 'show');
+            el.classList.add(zone === 'left' ? 'is-left' : (zone === 'right' ? 'is-right' : 'is-center'));
+            el.textContent = label;
+            el.style.display = 'flex';
+            void el.offsetWidth;
+            el.classList.add('show');
+            clearTimeout(doubleTapFeedbackTimer);
+            doubleTapFeedbackTimer = setTimeout(() => {
+                el.classList.remove('show');
+                setTimeout(() => {
+                    if (!el.classList.contains('show')) el.style.display = 'none';
+                }, 200);
+            }, 550);
+        }
+
+        function seekVodByDelta(deltaSec) {
+            const delta = Number(deltaSec);
+            if (!isFinite(delta) || delta === 0 || !isActiveVodPlayback()) return;
+            const cur = getLiveVodPlaybackPosition();
+            const dur = getLiveVodDuration();
+            const target = dur > 0 ? Math.max(0, Math.min(dur - 1, cur + delta)) : Math.max(0, cur + delta);
+            seekVodToSeconds(target);
+            showDoubleTapFeedback(delta < 0 ? 'left' : 'right', delta < 0 ? `⏪ ${delta}s` : `⏩ +${delta}s`);
+        }
+        window.seekVodByDelta = seekVodByDelta;
+
+        function attachVideoPiPProtector(targetVid) {
+            if (!targetVid || targetVid.__pipProtectorAttached || typeof targetVid.addEventListener !== 'function') return;
+            targetVid.__pipProtectorAttached = true;
+            targetVid.addEventListener('play', () => updatePlayPauseUI(false));
+            // Playback protector: if Android pauses video when backgrounding in PiP, auto-resume unless manually paused
+            targetVid.addEventListener('pause', () => {
+                updatePlayPauseUI(true);
+                if (!isDesktopApp() && document.body.classList.contains('is-pip')
+                    && !(typeof art !== 'undefined' && art && art.isPauseManual)
+                    && !(targetVid.__activeStreamCtx && targetVid.__activeStreamCtx.userPaused)) {
+                    setTimeout(() => {
+                        if (!isDesktopApp() && document.body.classList.contains('is-pip')
+                            && !(typeof art !== 'undefined' && art && art.isPauseManual)
+                            && !(targetVid.__activeStreamCtx && targetVid.__activeStreamCtx.userPaused)
+                            && targetVid.paused) {
+                            targetVid.play().catch(() => {});
+                        }
+                    }, 80);
+                }
+            });
+        }
+
         function launchArtplayerMedia({ url, rawUrl = '', title, isLive = true, channel = null, startAt = 0 }) {
             currentPlayUrl = url;
             currentRawPlayUrl = rawUrl || stripInternalProxyQuery(url);
             currentArtTitle = title || '';
             window.__vlcAutoLaunchedForUrl = '';
             artPendingSeek = (!isLive && startAt > 2) ? Math.floor(startAt) : 0;
+            currentPlaybackSpeed = 1.0;
+            if (window.__vlcNativeState) window.__vlcNativeState.rate = 1.0;
+            if (video) {
+                try { video.playbackRate = 1.0; } catch (e) {}
+            }
 
             if (requiresDesktopExternalVlc(url, channel)
                 && window.AndroidBridge
@@ -4898,6 +5508,9 @@
                 : '';
             const shouldPreserveTidb = Boolean(!isLive && curTidbKey && curTidbKey === window.__tidbSessionKey && Array.isArray(window.__tidbSegments) && window.__tidbSegments.length > 0);
             if (typeof resetVodSkipOverlays === 'function') resetVodSkipOverlays({ preserveTidb: shouldPreserveTidb });
+            window.__subtitleSyncOffsetMs = 0;
+            const syncValReset = document.getElementById('subtitleSyncValue');
+            if (syncValReset) syncValReset.textContent = '0.0s';
             window.__lastAddonSubtitles = [];
             window.__activeSubtitleState = { mode: 'off', url: '', vlcId: -1, label: '' };
             window.__subtitleFetchStatus = 'idle';
@@ -5028,6 +5641,20 @@
                                     return item.html;
                                 }
                             },
+                            {
+                                name: 'speed-sel',
+                                html: '⏩ Playback Speed',
+                                tooltip: '1.0x',
+                                selector: PLAYBACK_SPEEDS.map(s => ({
+                                    default: Math.abs(s - 1.0) < 0.01,
+                                    html: `${formatSpeedLabel(s)}${Math.abs(s - 1.0) < 0.01 ? ' (Normal)' : ''}`,
+                                    value: s
+                                })),
+                                onSelect(item) {
+                                    setPlaybackSpeed(item.value);
+                                    return item.html;
+                                }
+                            },
                             { html: '⏱ Sleep Timer', onClick: () => { art.setting.show = false; openSleepModal(); return ''; } },
                             { html: '📺 Open in VLC', onClick: () => {
                                 art.setting.show = false;
@@ -5048,6 +5675,11 @@
                                     return '';
                                 }}
                             ] : [
+                                { html: '📖 Chapters &amp; Skip Sync', onClick: () => {
+                                    art.setting.show = false;
+                                    openChaptersModal();
+                                    return '';
+                                }},
                                 { html: '🧩 Stremio Addons', onClick: () => {
                                     art.setting.show = false;
                                     if (isFullscreen) exitFullscreenUI(true);
@@ -5129,10 +5761,11 @@
                         }
                     });
                     art.on('video:pause', () => {
-                        const manualPause = !document.body.classList.contains('is-pip') && (!video || !video.ended);
+                        const targetVid = (art && art.video) ? art.video : video;
+                        const manualPause = !document.body.classList.contains('is-pip') && (!targetVid || !targetVid.ended);
                         if (manualPause) {
                             art.isPauseManual = true;
-                            if (video && video.__activeStreamCtx) video.__activeStreamCtx.userPaused = true;
+                            if (targetVid && targetVid.__activeStreamCtx) targetVid.__activeStreamCtx.userPaused = true;
                         }
                         console.info('[Player] Video event: pause');
                         updatePlayPauseUI(true);
@@ -5141,8 +5774,11 @@
                         if (window.AndroidBridge && typeof window.AndroidBridge.setPlaybackKeepScreenOn === 'function') {
                             window.AndroidBridge.setPlaybackKeepScreenOn(false);
                         }
-                        if (!isDesktopApp() && document.body.classList.contains('is-pip') && video && video.paused) {
-                            video.play().catch(() => {});
+                        if (!isDesktopApp() && document.body.classList.contains('is-pip')
+                            && !(art && art.isPauseManual)
+                            && !(targetVid && targetVid.__activeStreamCtx && targetVid.__activeStreamCtx.userPaused)
+                            && targetVid && targetVid.paused) {
+                            targetVid.play().catch(() => {});
                         }
                     });
                     art.on('video:ended', () => {
@@ -5194,6 +5830,10 @@
                     art.option.type = mediaType;
                     art.type = mediaType;
                     art.switchUrl(url);
+                    setPlaybackSpeed(1.0, true);
+                }
+                if (art && art.setting && typeof art.setting.update === 'function') {
+                    setPlaybackSpeed(1.0, true);
                 }
                 const artBadgeEl = document.getElementById('artChannelBadge');
                 if (artBadgeEl) artBadgeEl.textContent = title;
@@ -5206,6 +5846,7 @@
                     else attachHlsToVideo(video, url, channel, null);
                 }
             }
+            attachVideoPiPProtector((art && art.video) ? art.video : video);
         }
 
         function showNowPlayingFallback(title) {
@@ -5428,7 +6069,7 @@
                             : '');
                     return `
                         <div class="epg-timeline-item ${isLive ? 'active' : ''}">
-                            <div class="epg-item-time">${formatTime(p.s)} - ${formatTime(p.e)} ${isLive ? '• LIVE NOW' : ''}</div>
+                            <div class="epg-item-time"><span>${formatTime(p.s)} - ${formatTime(p.e)}</span>${isLive ? '<span class="epg-on-air-pill"><span class="epg-live-dot"></span>ON AIR</span>' : ''}</div>
                             <div class="epg-item-title">${escapeHtml(p.t)}</div>
                             ${p.d ? `<div class="epg-item-desc">${escapeHtml(p.d)}</div>` : ''}
                             ${actionBtn}
@@ -5461,7 +6102,160 @@
             }
 
             epgModal.classList.add('active');
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => {
+                    const activeRow = epgModalBody.querySelector('.epg-timeline-item.active');
+                    if (activeRow && typeof activeRow.scrollIntoView === 'function') {
+                        activeRow.scrollIntoView({ block: 'center' });
+                    }
+                });
+            }
         }
+
+        const ASPECT_MODES = ['contain', 'cover', 'fill'];
+        function cycleAspectRatio() {
+            const idx = ASPECT_MODES.indexOf(currentAspect);
+            const next = ASPECT_MODES[(idx + 1) % ASPECT_MODES.length];
+            setAspectRatio(next);
+        }
+        window.cycleAspectRatio = cycleAspectRatio;
+
+        function toggleMutePlayback() {
+            const targetVid = (art && art.video) ? art.video : video;
+            if (!targetVid) return;
+            targetVid.muted = !targetVid.muted;
+            const msg = targetVid.muted ? '🔇 Muted' : '🔊 Unmuted';
+            if (art && art.notice) art.notice.show = msg;
+            else showAspectToast(msg);
+        }
+        window.toggleMutePlayback = toggleMutePlayback;
+
+        function focusActiveTabSearch() {
+            const fsDrawer = document.getElementById('fsChannelDrawer');
+            if (fsDrawer && fsDrawer.classList.contains('open')) {
+                const dInput = document.getElementById('fsDrawerSearchInput');
+                if (dInput) {
+                    dInput.focus();
+                    if (typeof dInput.select === 'function') dInput.select();
+                    return;
+                }
+            }
+            let targetInput = document.getElementById('searchInput');
+            if (typeof activeTab !== 'undefined') {
+                if (activeTab === 'paneMovies') targetInput = document.getElementById('movieSearchInput');
+                else if (activeTab === 'paneSeries') targetInput = document.getElementById('seriesSearchInput');
+                else if (activeTab === 'paneLibrary') {
+                    if (typeof switchTab === 'function') switchTab('paneLive');
+                    targetInput = document.getElementById('searchInput');
+                }
+            }
+            if (targetInput) {
+                targetInput.focus();
+                if (typeof targetInput.select === 'function') targetInput.select();
+            }
+        }
+        window.focusActiveTabSearch = focusActiveTabSearch;
+
+        function openShortcutsModal() {
+            if (typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
+            const m = document.getElementById('shortcutsModal');
+            if (m) m.classList.add('active');
+        }
+        function closeShortcutsModal() {
+            const m = document.getElementById('shortcutsModal');
+            if (m) m.classList.remove('active');
+        }
+        function toggleShortcutsModal() {
+            const m = document.getElementById('shortcutsModal');
+            if (!m) return;
+            const willOpen = !m.classList.contains('active');
+            if (willOpen && typeof setHudZeroOverdraw === 'function') setHudZeroOverdraw(false);
+            m.classList.toggle('active');
+        }
+        window.openShortcutsModal = openShortcutsModal;
+        window.closeShortcutsModal = closeShortcutsModal;
+        window.toggleShortcutsModal = toggleShortcutsModal;
+
+        window.onNativeMediaAction = function(action) {
+            const act = String(action || '').toLowerCase();
+            const isVlc = Boolean(window.__vlcNativeState && window.__vlcNativeState.active);
+            const targetVid = (art && art.video) ? art.video : video;
+
+            const pauseManual = () => {
+                if (art) art.isPauseManual = true;
+                if (targetVid && targetVid.__activeStreamCtx) targetVid.__activeStreamCtx.userPaused = true;
+                if (isVlc) {
+                    window.__vlcNativeState.paused = true;
+                    if (window.AndroidBridge && typeof window.AndroidBridge.vlcPause === 'function') {
+                        window.AndroidBridge.vlcPause(true);
+                    }
+                    if (targetVid) {
+                        try { targetVid.dispatchEvent(new Event('pause')); } catch (e) {}
+                    }
+                    if (typeof updatePlayPauseUI === 'function') updatePlayPauseUI(true);
+                } else if (targetVid) {
+                    try {
+                        if (!targetVid.paused) targetVid.pause();
+                    } catch (e) {}
+                    if (typeof updatePlayPauseUI === 'function') updatePlayPauseUI(true);
+                }
+            };
+
+            const resumePlayback = () => {
+                if (art) art.isPauseManual = false;
+                if (targetVid && targetVid.__activeStreamCtx) targetVid.__activeStreamCtx.userPaused = false;
+                if (isVlc) {
+                    window.__vlcNativeState.paused = false;
+                    if (window.AndroidBridge && typeof window.AndroidBridge.vlcPause === 'function') {
+                        window.AndroidBridge.vlcPause(false);
+                    }
+                    if (targetVid) {
+                        try {
+                            targetVid.dispatchEvent(new Event('play'));
+                            targetVid.dispatchEvent(new Event('playing'));
+                        } catch (e) {}
+                    }
+                    if (typeof updatePlayPauseUI === 'function') updatePlayPauseUI(false);
+                } else if (targetVid) {
+                    try {
+                        const p = targetVid.play();
+                        if (p && typeof p.catch === 'function') p.catch(() => {});
+                    } catch (e) {}
+                    if (typeof updatePlayPauseUI === 'function') updatePlayPauseUI(false);
+                }
+            };
+
+            if (act === 'pause') {
+                pauseManual();
+                if (typeof showPlayFlash === 'function') showPlayFlash('⏸');
+            } else if (act === 'play') {
+                resumePlayback();
+                if (typeof showPlayFlash === 'function') showPlayFlash('▶');
+            } else if (act === 'play_pause') {
+                const currentlyPaused = isVlc
+                    ? Boolean(window.__vlcNativeState.paused)
+                    : (!targetVid || Boolean(targetVid.paused));
+                if (currentlyPaused) {
+                    resumePlayback();
+                    if (typeof showPlayFlash === 'function') showPlayFlash('▶');
+                } else {
+                    pauseManual();
+                    if (typeof showPlayFlash === 'function') showPlayFlash('⏸');
+                }
+            } else if (act === 'next') {
+                // Live TV channel switching ONLY — never auto-skip VOD chapters/episodes
+                if (typeof activeStreamSession === 'undefined' || !activeStreamSession) {
+                    if (typeof playNextChannel === 'function') playNextChannel();
+                }
+            } else if (act === 'prev') {
+                // Live TV channel switching ONLY — never auto-skip VOD chapters/episodes
+                if (typeof activeStreamSession === 'undefined' || !activeStreamSession) {
+                    if (typeof playPrevChannel === 'function') playPrevChannel();
+                }
+            } else if (act === 'stop') {
+                if (typeof stopActiveMediaStream === 'function') stopActiveMediaStream(false);
+            }
+        };
 
         // ASPECT RATIO MODES (Fit / Fill / Stretch)
         function setAspectRatio(mode, silent = false) {
@@ -5600,10 +6394,15 @@
             if (dockHost) dockHost.classList.add('is-dock-dismissed');
             const sBar = document.getElementById('streamServerBar');
             if (sBar) sBar.style.display = 'none';
+            if (typeof art !== 'undefined' && art) art.isPauseManual = true;
+            if (typeof video !== 'undefined' && video && video.__activeStreamCtx) video.__activeStreamCtx.userPaused = true;
             try {
-                if (window.__vlcNativeState && window.__vlcNativeState.active && window.AndroidBridge && window.AndroidBridge.vlcPause) {
-                    window.AndroidBridge.vlcPause(true);
-                } else if (video && !video.paused) {
+                if (window.__vlcNativeState && window.__vlcNativeState.active) {
+                    window.__vlcNativeState.paused = true;
+                    if (window.AndroidBridge && window.AndroidBridge.vlcPause) {
+                        window.AndroidBridge.vlcPause(true);
+                    }
+                } else if (typeof video !== 'undefined' && video && !video.paused) {
                     video.pause();
                 }
             } catch (e) {}
@@ -5655,8 +6454,13 @@
             if (isInPiP) {
                 window.__pipSourceTab = getActiveMediaTab();
             }
+            const hasActiveSession = Boolean(
+                (typeof currentChannel !== 'undefined' && currentChannel)
+                || (typeof activeStreamSession !== 'undefined' && activeStreamSession)
+                || (window.__vlcNativeState && window.__vlcNativeState.active)
+            );
             document.body.classList.toggle('is-pip', Boolean(isInPiP));
-            if (!isInPiP) {
+            if (!isInPiP && hasActiveSession) {
                 showDockedPlayer();
                 const targetTab = getActiveMediaTab() || window.__pipSourceTab || 'paneLive';
                 if (typeof switchTab === 'function' && typeof activeTab !== 'undefined' && activeTab !== targetTab) {
@@ -5670,10 +6474,13 @@
                     setTimeout(syncVlcViewportBounds, 360);
                 }
             }
-            if (video) {
+            if (typeof video !== 'undefined' && video) {
                 video.controls = false;
                 video.removeAttribute('controls');
-                if (video.paused) {
+                if (video.paused
+                    && hasActiveSession
+                    && !(typeof art !== 'undefined' && art && art.isPauseManual)
+                    && !(video.__activeStreamCtx && video.__activeStreamCtx.userPaused)) {
                     video.play().catch(() => {});
                 }
             }
@@ -5721,22 +6528,6 @@
         window.togglePlayPause = togglePlayPause;
         window.updatePlayPauseUI = updatePlayPauseUI;
         window.showPlayFlash = showPlayFlash;
-
-        if (video) {
-            video.addEventListener('play', () => updatePlayPauseUI(false));
-
-            // Playback protector: if Android pauses video when backgrounding in PiP, auto-resume
-            video.addEventListener('pause', () => {
-                updatePlayPauseUI(true);
-                if (document.body.classList.contains('is-pip')) {
-                    setTimeout(() => {
-                        if (document.body.classList.contains('is-pip') && video.paused) {
-                            video.play().catch(() => {});
-                        }
-                    }, 80);
-                }
-            });
-        }
 
         // CHANNEL SURFING (Prev / Next Channel)
         function getFilteredChannelsList() {
@@ -5998,6 +6789,7 @@
         let liveGridObserver = null;
 
         function buildChannelCardNode(ch, idx, nowSec) {
+            const curSec = Number.isFinite(nowSec) ? nowSec : Math.floor(Date.now() / 1000);
             const card = document.createElement('div');
             card.className = 'channel-card' + (currentChannel && currentChannel.title === ch.title ? ' selected' : '');
             card.dataset.title = ch.title;
@@ -6012,8 +6804,14 @@
             const chNumLabel = ch.channelNumber ? `#${escapeHtml(ch.channelNumber)}` : `#${idx + 1}`;
 
             const progs = getChannelEPGPrograms(ch);
-            const liveProg = progs ? progs.find(p => nowSec >= p.s && nowSec < p.e) : null;
-            const epgHtml = liveProg ? `<div class="card-epg-preview">▶ ${escapeHtml(liveProg.t)}</div>` : '';
+            const liveProg = progs ? progs.find(p => curSec >= p.s && curSec < p.e) : null;
+            let epgHtml = '';
+            if (liveProg) {
+                const totalDur = Math.max(1, (liveProg.e || 0) - (liveProg.s || 0));
+                const elapsed = Math.max(0, curSec - (liveProg.s || 0));
+                const pct = Math.min(100, Math.max(0, (elapsed / totalDur) * 100));
+                epgHtml = `<div class="card-epg-preview">▶ ${escapeHtml(liveProg.t)}</div><div class="card-epg-progress"><div class="card-epg-progress-fill" style="width:${pct.toFixed(1)}%"></div></div>`;
+            }
 
             let qualBadge = '';
             if (ch.resolution === '4k') qualBadge = '<span class="ch-qual-badge qual-4k">4K</span>';
@@ -6021,7 +6819,7 @@
             else if (ch.resolution === 'hd') qualBadge = '<span class="ch-qual-badge qual-hd">HD</span>';
 
             const logoHtml = (ch.logo && ch.logo.startsWith('http')) ?
-                `<img class="card-logo" src="${escapeHtml(ch.logo)}" loading="lazy" alt="${safeTitle}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+                `<img class="card-logo" src="${escapeHtml(ch.logo)}" loading="lazy" decoding="async" alt="${safeTitle}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
                  <div class="card-logo-fallback" style="display: none;">${badgeInitials}</div>` :
                 `<div class="card-logo-fallback">${badgeInitials}</div>`;
 
@@ -6349,8 +7147,14 @@
                     showOverlay('Connecting to playlist (LAN / Web)...');
                     try {
                         let text = '';
-                        // Native fetcher bypasses CORS and mixed content for local IPs
-                        if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
+                        // Non-blocking native fetcher bypasses CORS and mixed content for local IPs
+                        if (typeof window.__nativeFetchAsync === 'function') {
+                            try {
+                                text = (await window.__nativeFetchAsync(url, { timeoutMs: 12000 })).body || '';
+                            } catch (e) {
+                                console.warn('Native async fetch error:', e);
+                            }
+                        } else if (window.AndroidBridge && window.AndroidBridge.fetchUrl) {
                             try {
                                 text = window.AndroidBridge.fetchUrl(url);
                             } catch (e) {
@@ -6793,6 +7597,10 @@
                 if (manifestInput) manifestInput.value = normalized;
                 doInstall(normalized);
             };
+            if (Array.isArray(window.__pendingStremioDeepLinks) && window.__pendingStremioDeepLinks.length > 0) {
+                const pendingUris = window.__pendingStremioDeepLinks.splice(0);
+                pendingUris.forEach(u => window.handleStremioDeepLink(u));
+            }
 
             renderStremioAddonsList();
         }
@@ -6905,18 +7713,90 @@
                 fsDrawerSearchInput.addEventListener('click', (e) => e.stopPropagation());
             }
 
-            // Android TV / D-Pad Remote Navigation (Up/Down/Enter/Prev/Next/0-9 Numeric Zap)
+            // Android TV / D-Pad Remote & Keyboard Shortcuts
             window.addEventListener('keydown', (e) => {
-                if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) return;
+                const ae = document.activeElement;
+                if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
+                if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+
+                if (e.key === '?') {
+                    e.preventDefault();
+                    toggleShortcutsModal();
+                    return;
+                }
+
+                const modalOpen = typeof window.hasOpenModalOrDrawer === 'function' && window.hasOpenModalOrDrawer();
+                if (e.key === 'Escape' || e.key === 'Back') {
+                    if (isFullscreen || modalOpen) {
+                        e.preventDefault();
+                        if (typeof window.handleAndroidBack === 'function') window.handleAndroidBack();
+                    }
+                    return;
+                }
+                if (modalOpen) return;
+
+                if (e.key === '/') {
+                    e.preventDefault();
+                    focusActiveTabSearch();
+                    return;
+                }
                 // Remote 0-9 Numeric Channel Zapping (Phase 1)
                 if (e.key >= '0' && e.key <= '9') {
                     e.preventDefault();
                     handleNumericZap(e.key);
                     return;
                 }
-                if (e.key === ' ' || e.key === 'Spacebar' || e.code === 'Space' || e.key === 'MediaPlayPause') {
+                if (e.key === ' ' || e.key === 'Spacebar' || e.code === 'Space' || e.key === 'k' || e.key === 'K' || e.key === 'MediaPlayPause') {
+                    if ((e.code === 'Space' || e.key === ' ') && ae && (ae.matches('button, a, [role="button"], summary') || ae.closest('button, a, [role="button"]'))) {
+                        return;
+                    }
                     e.preventDefault();
-                    togglePlayPause();
+                    if (typeof window.onNativeMediaAction === 'function') window.onNativeMediaAction('play_pause');
+                    else togglePlayPause();
+                    return;
+                }
+                if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowLeft') {
+                    if (isActiveVodPlayback()) {
+                        e.preventDefault();
+                        seekVodByDelta(-10);
+                    }
+                    return;
+                }
+                if (e.key === 'l' || e.key === 'L' || e.key === 'ArrowRight') {
+                    if (isActiveVodPlayback()) {
+                        e.preventDefault();
+                        seekVodByDelta(10);
+                    }
+                    return;
+                }
+                if (e.key === '[' || e.key === ']') {
+                    e.preventDefault();
+                    cyclePlaybackSpeed(e.key === ']' ? 0.25 : -0.25);
+                    return;
+                }
+                if (e.key === 'm' || e.key === 'M') {
+                    e.preventDefault();
+                    toggleMutePlayback();
+                    return;
+                }
+                if (e.key === 'a' || e.key === 'A') {
+                    e.preventDefault();
+                    cycleAspectRatio();
+                    return;
+                }
+                if (e.key === 'c' || e.key === 'C') {
+                    e.preventDefault();
+                    openAudioModal();
+                    return;
+                }
+                if (e.key === 'f' || e.key === 'F') {
+                    e.preventDefault();
+                    toggleFullscreen();
+                    return;
+                }
+                if (e.key === 'p' || e.key === 'P') {
+                    e.preventDefault();
+                    triggerPiP();
                     return;
                 }
                 if (e.key === 'r' || e.key === 'R') {
@@ -6925,18 +7805,16 @@
                     return;
                 }
                 if (isFullscreen) {
-                    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'ChannelUp') {
-                        e.preventDefault();
-                        playPrevChannel();
-                        return;
-                    } else if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'ChannelDown') {
-                        e.preventDefault();
-                        playNextChannel();
-                        return;
-                    } else if (e.key === 'Escape' || e.key === 'Back') {
-                        e.preventDefault();
-                        exitFullscreenUI(true);
-                        return;
+                    if (typeof activeStreamSession === 'undefined' || !activeStreamSession) {
+                        if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'ChannelUp') {
+                            e.preventDefault();
+                            playPrevChannel();
+                            return;
+                        } else if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'ChannelDown') {
+                            e.preventDefault();
+                            playNextChannel();
+                            return;
+                        }
                     }
                 }
                 const rows = Array.from(document.querySelectorAll('.ott-channel-row'));
@@ -7059,6 +7937,13 @@
             let touchStartTime = 0;
             let pinchStartDist = 0;
             let currentBrightness = 1.0;
+            let lastPlayerTapTime = 0;
+            let lastPlayerTapZone = '';
+
+            const isExcludedPlayerTapTarget = (target) => {
+                if (!target || typeof target.closest !== 'function') return false;
+                return Boolean(target.closest('#fsChannelDrawer, .recent-channels-tray, .art-settings, .art-bottom, .vod-skip-intro-btn, .vod-next-ep-card, #playerOverlay, button, input, a'));
+            };
 
             if (playerContainer) {
                 playerContainer.addEventListener('touchstart', (e) => {
@@ -7091,10 +7976,32 @@
                         return;
                     }
 
-                    if (e.changedTouches.length === 1 && !e.target.closest('#fsChannelDrawer') && !e.target.closest('.recent-channels-tray') && !e.target.closest('.art-settings') && !e.target.closest('.art-bottom')) {
+                    if (!document.body.classList.contains('is-pip') && e.changedTouches.length === 1 && !isExcludedPlayerTapTarget(e.target)) {
                         const deltaX = e.changedTouches[0].clientX - touchStartX;
                         const deltaY = e.changedTouches[0].clientY - touchStartY;
                         const deltaTime = Date.now() - touchStartTime;
+
+                        // Double-tap left/right third (VOD seek) or center (Play/Pause)
+                        if (Math.abs(deltaX) < 18 && Math.abs(deltaY) < 18 && deltaTime < 280) {
+                            const nowTap = Date.now();
+                            const rect = playerContainer.getBoundingClientRect();
+                            const relX = (e.changedTouches[0].clientX - rect.left) / Math.max(1, rect.width);
+                            const zone = relX < 0.34 ? 'left' : (relX > 0.66 ? 'right' : 'center');
+                            if (nowTap - lastPlayerTapTime < 300 && zone === lastPlayerTapZone) {
+                                lastPlayerTapTime = 0;
+                                lastPlayerTapZone = '';
+                                if ((zone === 'left' || zone === 'right') && isActiveVodPlayback()) {
+                                    seekVodByDelta(zone === 'left' ? -10 : 10);
+                                } else if (zone === 'center') {
+                                    if (typeof window.onNativeMediaAction === 'function') window.onNativeMediaAction('play_pause');
+                                    else togglePlayPause();
+                                }
+                                return;
+                            }
+                            lastPlayerTapTime = nowTap;
+                            lastPlayerTapZone = zone;
+                            return;
+                        }
 
                         // Horizontal swipe -> Seek VOD or switch Live TV channel
                         if (Math.abs(deltaX) > 48 && Math.abs(deltaY) < 55 && deltaTime < 550) {
@@ -7126,6 +8033,19 @@
                         }
                     }
                 }, { passive: true });
+
+                playerContainer.addEventListener('dblclick', (e) => {
+                    if (document.body.classList.contains('is-pip') || isExcludedPlayerTapTarget(e.target)) return;
+                    const rect = playerContainer.getBoundingClientRect();
+                    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+                    if (relX < 0.34 && isActiveVodPlayback()) {
+                        seekVodByDelta(-10);
+                    } else if (relX > 0.66 && isActiveVodPlayback()) {
+                        seekVodByDelta(10);
+                    } else {
+                        toggleFullscreen();
+                    }
+                });
 
                 playerContainer.addEventListener('click', (e) => {
                     if (e.target.closest('#fsChannelDrawer') || e.target.closest('.recent-channels-tray') || e.target.closest('.art-settings') || e.target.closest('.art-bottom')) return;
@@ -7167,6 +8087,22 @@
             const btnClearLogs = document.getElementById('btnClearLogs');
             const logModal = document.getElementById('logModal');
             const logFilterInput = document.getElementById('logFilterInput');
+
+            const openShortcutsMenuBtn = document.getElementById('openShortcutsMenuBtn');
+            const closeShortcutsModalBtn = document.getElementById('closeShortcutsModalBtn');
+            const shortcutsModal = document.getElementById('shortcutsModal');
+            if (openShortcutsMenuBtn) {
+                openShortcutsMenuBtn.addEventListener('click', () => {
+                    document.getElementById('topMoreDropdown')?.style && (document.getElementById('topMoreDropdown').style.display = 'none');
+                    openShortcutsModal();
+                });
+            }
+            if (closeShortcutsModalBtn) closeShortcutsModalBtn.addEventListener('click', closeShortcutsModal);
+            if (shortcutsModal) {
+                shortcutsModal.addEventListener('click', (e) => {
+                    if (e.target === shortcutsModal) closeShortcutsModal();
+                });
+            }
 
             if (openLogBtn) {
                 openLogBtn.addEventListener('click', () => {
@@ -7224,6 +8160,7 @@
                     if (raw) importBackupJson(raw);
                 });
             }
+            if (typeof setupCloudSyncUI === 'function') setupCloudSyncUI();
             if (closeLogBtn) closeLogBtn.addEventListener('click', closeLogModal);
             if (btnRefreshLogs) btnRefreshLogs.addEventListener('click', () => refreshLogViewer(false));
             if (btnCopyLogs) btnCopyLogs.addEventListener('click', copyAppLogs);
@@ -7396,6 +8333,30 @@
                     if (audioTrackModal) audioTrackModal.classList.remove('active');
                 });
             }
+
+            // Subtitle Sync & Chapters Modal Events
+            const syncValEl = document.getElementById('subtitleSyncValue');
+            const curSubDelay = Number(window.__subtitleSyncOffsetMs || 0) || 0;
+            if (syncValEl) syncValEl.textContent = `${curSubDelay > 0 ? '+' : ''}${(curSubDelay / 1000).toFixed(1)}s`;
+            document.querySelectorAll('[data-sub-delta]').forEach(btn => {
+                btn.addEventListener('click', () => applySubtitleSyncOffset(parseInt(btn.dataset.subDelta, 10) || 0, false));
+            });
+            const btnResetSubtitleSync = document.getElementById('btnResetSubtitleSync');
+            if (btnResetSubtitleSync) btnResetSubtitleSync.addEventListener('click', () => applySubtitleSyncOffset(0, true));
+
+            const closeChaptersModalBtn = document.getElementById('closeChaptersModalBtn');
+            const chaptersModal = document.getElementById('chaptersModal');
+            if (closeChaptersModalBtn) closeChaptersModalBtn.addEventListener('click', () => chaptersModal && chaptersModal.classList.remove('active'));
+            if (chaptersModal) chaptersModal.addEventListener('click', (e) => { if (e.target === chaptersModal) chaptersModal.classList.remove('active'); });
+            const btnPrevChapterStep = document.getElementById('btnPrevChapterStep');
+            const btnNextChapterStep = document.getElementById('btnNextChapterStep');
+            if (btnPrevChapterStep) btnPrevChapterStep.addEventListener('click', () => stepVodChapter(-1));
+            if (btnNextChapterStep) btnNextChapterStep.addEventListener('click', () => stepVodChapter(1));
+            document.querySelectorAll('[data-skip-delta]').forEach(btn => {
+                btn.addEventListener('click', () => applyVodSkipSyncOffset(parseInt(btn.dataset.skipDelta, 10) || 0, false));
+            });
+            const btnResetSkipSync = document.getElementById('btnResetSkipSync');
+            if (btnResetSkipSync) btnResetSkipSync.addEventListener('click', () => applyVodSkipSyncOffset(0, true));
 
             // Sleep Timer Modal Events
             const closeSleepModalBtn = document.getElementById('closeSleepModalBtn');
@@ -7603,7 +8564,7 @@
 
         window.hasOpenModalOrDrawer = function() {
             if (art && art.setting && art.setting.show) return true;
-            const modalIds = ['audioTrackModal', 'sleepTimerModal', 'playlistSourceModal', 'epgModal', 'logModal', 'feedbackModal', 'changelogModal', 'sourcesModal', 'detailModal'];
+            const modalIds = ['audioTrackModal', 'chaptersModal', 'shortcutsModal', 'sleepTimerModal', 'playlistSourceModal', 'epgModal', 'logModal', 'feedbackModal', 'changelogModal', 'sourcesModal', 'detailModal'];
             if (modalIds.some(id => document.getElementById(id)?.classList.contains('active'))) return true;
             if (document.getElementById('fsChannelDrawer')?.classList.contains('open')) return true;
             if (document.getElementById('recentChannelsTray')?.classList.contains('open')) return true;
@@ -7618,7 +8579,7 @@
                     art.setting.show = false;
                     return true;
                 }
-                for (const mId of ['audioTrackModal', 'sleepTimerModal', 'playlistSourceModal', 'changelogModal']) {
+                for (const mId of ['audioTrackModal', 'chaptersModal', 'shortcutsModal', 'sleepTimerModal', 'playlistSourceModal', 'changelogModal']) {
                     const mEl = document.getElementById(mId);
                     if (mEl && mEl.classList.contains('active')) {
                         mEl.classList.remove('active');
@@ -8199,7 +9160,9 @@
             const de = window.DiscoveryEngine;
 
             renderAddonCatalogChips('movie');
-            railsContainer.innerHTML = '<div style="text-align: center; padding: 40px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Loading Movies from Stremio Addons...</span></div>';
+            railsContainer.innerHTML = de
+                ? `<div class="discovery-results-grid">${de.buildSkeletonGridHtml(6)}</div>`
+                : '<div style="text-align: center; padding: 40px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Loading Movies from Stremio Addons...</span></div>';
 
             if (!hasTmdbKeyConfigured() && sa) {
                 const fetched = de ? await de.fetchDefaultByocRails('movie', sa) : [];
@@ -8488,7 +9451,7 @@
             spotlightWrap.innerHTML = `
                 <div class="series-spotlight-card">
                     <div class="series-spotlight-backdrop-wrap">
-                        <img class="series-spotlight-backdrop" src="${topShow.backdrop}" alt="${escapeHtml(topShow.title)}">
+                        <img class="series-spotlight-backdrop" src="${topShow.backdrop}" decoding="async" alt="${escapeHtml(topShow.title)}">
                         <div class="series-spotlight-scrim"></div>
                     </div>
                     <div class="series-spotlight-content">
@@ -8529,7 +9492,9 @@
             const de = window.DiscoveryEngine;
 
             renderAddonCatalogChips('series');
-            railsContainer.innerHTML = '<div style="text-align: center; padding: 40px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Loading TV Shows from Stremio Addons...</span></div>';
+            railsContainer.innerHTML = de
+                ? `<div class="discovery-results-grid">${de.buildSkeletonGridHtml(6)}</div>`
+                : '<div style="text-align: center; padding: 40px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Loading TV Shows from Stremio Addons...</span></div>';
 
             if (!hasTmdbKeyConfigured() && sa) {
                 const fetched = de ? await de.fetchDefaultByocRails('series', sa) : [];
@@ -8657,7 +9622,7 @@
                 return `
                 <div class="hero-slide" data-idx="${idx}">
                     <div class="hero-backdrop-wrap">
-                        <img class="hero-backdrop" src="${item.backdrop}" alt="${escapeHtml(item.title)}">
+                        <img class="hero-backdrop" src="${item.backdrop}" decoding="async" alt="${escapeHtml(item.title)}">
                         <div class="hero-scrim"></div>
                     </div>
                     <div class="hero-content">
@@ -8945,7 +9910,15 @@
                 const targetStremioId = initialItem.stremioId || initialItem.id;
                 const isNumericTmdb = /^\d+$/.test(String(initialItem.id || ''));
 
-                if (hasTmdbKeyConfigured() && isNumericTmdb && !String(targetStremioId || '').startsWith('open:')) {
+                if (initialItem.serverId && initialItem.serverItemId && window.MediaServerEngine) {
+                    const srv = window.MediaServerEngine.getServers().find(s => s.id === initialItem.serverId);
+                    if (srv && reqType === 'series') {
+                        fullItem = await window.MediaServerEngine.fetchJellyfinSeriesDetails(srv, initialItem.serverItemId);
+                    } else {
+                        fullItem = initialItem;
+                    }
+                }
+                if (!fullItem && hasTmdbKeyConfigured() && isNumericTmdb && !String(targetStremioId || '').startsWith('open:')) {
                     fullItem = await tmdb.getDetails(reqType, initialItem.id);
                 }
                 if (!fullItem && window.StremioAddons) {
@@ -9438,6 +10411,31 @@
             let directStream = params.directStream || null;
             let streams = [];
 
+            if (!directStream && params.item && params.item.serverId) {
+                if (isMovie && params.item.mediaServerStreamUrl) {
+                    directStream = {
+                        addonId: params.item.serverId,
+                        addonName: `🗄️ ${params.item.serverName || 'Media Server'}`,
+                        name: params.item.title,
+                        streamType: 'direct',
+                        url: params.item.mediaServerStreamUrl,
+                        playbackUrl: params.item.mediaServerStreamUrl
+                    };
+                } else if (!isMovie && params.item.episodesBySeason && Array.isArray(params.item.episodesBySeason[season])) {
+                    const epHit = params.item.episodesBySeason[season].find(ep => Number(ep.epNumber) === Number(episode));
+                    if (epHit && epHit.streamUrl) {
+                        directStream = {
+                            addonId: params.item.serverId,
+                            addonName: `🗄️ ${params.item.serverName || 'Media Server'}`,
+                            name: `${params.item.title} S${season}E${episode}`,
+                            streamType: 'direct',
+                            url: epHit.streamUrl,
+                            playbackUrl: epHit.streamUrl
+                        };
+                    }
+                }
+            }
+
             if (directStream) {
                 closeSourcesModal();
                 streams = Array.isArray(params.directStreams) && params.directStreams.length > 0
@@ -9470,16 +10468,34 @@
                 if (sList) sList.innerHTML = '<div style="text-align: center; padding: 30px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Querying Stremio stream addons...</span></div>';
                 if (tList) tList.innerHTML = '<div style="text-align: center; padding: 30px; color: #a1a5b8;"><div class="spinner" style="margin: 0 auto 10px auto;"></div><span>Querying Stremio stream addons...</span></div>';
                 if (modal && !params.autoSameSource) modal.classList.add('active');
+                if (params.autoSameSource) {
+                    if (art && art.loading) art.loading.show = true;
+                    const sBarNext = document.getElementById('btnServerBarNextEp');
+                    if (sBarNext) sBarNext.innerHTML = `<span>⏳</span><span>Loading S${season}:E${episode}...</span>`;
+                    const cardPlayBtn = document.getElementById('vodNextEpPlayBtn');
+                    if (cardPlayBtn) cardPlayBtn.textContent = '⏳ Loading...';
+                }
 
-                const resolved = await window.SourcesEngine.getAllStreams({
-                    type: isMovie ? 'movie' : 'series',
-                    stremioId,
-                    imdbId: params.item.imdbId,
-                    tmdbId: params.item.tmdbId || (/^\d+$/.test(String(params.item.id || '')) ? params.item.id : null),
-                    season,
-                    episode,
-                    title: params.item.title
-                });
+                let resolved;
+                try {
+                    resolved = await window.SourcesEngine.getAllStreams({
+                        type: isMovie ? 'movie' : 'series',
+                        stremioId,
+                        imdbId: params.item.imdbId,
+                        tmdbId: params.item.tmdbId || (/^\d+$/.test(String(params.item.id || '')) ? params.item.id : null),
+                        season,
+                        episode,
+                        title: params.item.title
+                    });
+                } finally {
+                    if (reqSeq === streamResolutionSeq) {
+                        window.__pendingNextEpKey = '';
+                        window.__pendingNextEpAt = 0;
+                    }
+                    if (art && art.loading) art.loading.show = false;
+                    const cardPlayBtn = document.getElementById('vodNextEpPlayBtn');
+                    if (cardPlayBtn && cardPlayBtn.textContent === '⏳ Loading...') cardPlayBtn.textContent = '▶ Next Ep';
+                }
                 if (reqSeq !== streamResolutionSeq) return;
 
                 console.info(`[VOD] Resolved streams for ${displayTitle}: targetId=${resolved.targetId || 'none'} direct=${resolved.directStreams.length} torrents=${resolved.torrentStreams.length} external=${resolved.externalStreams.length} errors=${(resolved.errors || []).length}`);
@@ -9667,6 +10683,14 @@
                 </button>
             `).join('');
 
+            // Chapters & Skip Sync chip
+            chipsHtml += `
+                <button class="server-chip server-chip-ep-nav" id="btnServerBarChapters" title="View Chapters & Adjust Skip Timings">
+                    <span>📖</span>
+                    <span>Chapters</span>
+                </button>
+            `;
+
             // Play in VLC button
             chipsHtml += `
                 <button class="server-chip server-chip-vlc" id="btnServerBarVlc" title="Play current stream in VLC">
@@ -9708,6 +10732,14 @@
                     playNextSeriesEpisode();
                 });
             }
+
+            const chaptersChipBtn = document.getElementById('btnServerBarChapters');
+            if (chaptersChipBtn) {
+                chaptersChipBtn.addEventListener('click', () => {
+                    openChaptersModal();
+                });
+            }
+            if (typeof syncVodChapterMarkers === 'function') syncVodChapterMarkers();
 
             list.querySelectorAll('.server-chip[data-idx]').forEach(chip => {
                 chip.addEventListener('click', () => {
@@ -9787,7 +10819,10 @@
         // SOURCES & BYOC MODAL (USER-CONFIGURED P2P + MULTI-SERVER WEB)
         // -------------------------------------------------------------
         const currentSourcesState = {
+            directStreams: [],
             torrents: [],
+            errors: [],
+            directFilter: 'all',
             filter: 'all',
             itemTitle: ''
         };
@@ -9811,6 +10846,41 @@
                     tabStreams.classList.remove('active');
                     if (paneTorrents) paneTorrents.classList.add('active');
                     if (paneStreams) paneStreams.classList.remove('active');
+                });
+            }
+
+            const sortSelect = document.getElementById('directStreamSortSelect');
+            const hideCamBtn = document.getElementById('btnToggleHideCam');
+            const sr = window.SourceRanker;
+            if (sr && sortSelect) {
+                const prefs = sr.getPrefs();
+                sortSelect.value = prefs.profile || 'balanced';
+                if (hideCamBtn) hideCamBtn.classList.toggle('active', Boolean(prefs.hideCam));
+                sortSelect.addEventListener('change', () => {
+                    sr.savePrefs({ profile: sortSelect.value });
+                    renderDirectStreamsList(currentSourcesState.directStreams, currentSourcesState.params, currentSourcesState.itemTitle, currentSourcesState.errors);
+                    renderTorrentsList(currentSourcesState.torrents);
+                });
+                if (hideCamBtn) {
+                    hideCamBtn.addEventListener('click', () => {
+                        const cur = sr.getPrefs();
+                        const next = sr.savePrefs({ hideCam: !cur.hideCam });
+                        hideCamBtn.classList.toggle('active', Boolean(next.hideCam));
+                        renderDirectStreamsList(currentSourcesState.directStreams, currentSourcesState.params, currentSourcesState.itemTitle, currentSourcesState.errors);
+                        renderTorrentsList(currentSourcesState.torrents);
+                    });
+                }
+            }
+
+            const directChipsWrap = document.getElementById('directFiltersRow');
+            if (directChipsWrap) {
+                directChipsWrap.querySelectorAll('.t-filter-chip').forEach(chip => {
+                    chip.addEventListener('click', () => {
+                        directChipsWrap.querySelectorAll('.t-filter-chip').forEach(c => c.classList.remove('active'));
+                        chip.classList.add('active');
+                        currentSourcesState.directFilter = chip.dataset.q || 'all';
+                        renderDirectStreamsList(currentSourcesState.directStreams, currentSourcesState.params, currentSourcesState.itemTitle, currentSourcesState.errors);
+                    });
                 });
             }
 
@@ -9845,8 +10915,15 @@
             currentSourcesState.itemTitle = displayTitle;
             currentSourcesState.poster = (params.item && params.item.poster) ? params.item.poster : null;
             currentSourcesState.params = params;
+            currentSourcesState.directFilter = 'all';
             currentSourcesState.filter = 'all';
+            currentSourcesState.directStreams = [];
+            currentSourcesState.errors = [];
 
+            const directChipsWrap = document.getElementById('directFiltersRow');
+            if (directChipsWrap) {
+                directChipsWrap.querySelectorAll('.t-filter-chip').forEach((c, idx) => c.classList.toggle('active', idx === 0));
+            }
             const chipsWrap = document.getElementById('torrentFiltersRow');
             if (chipsWrap) {
                 chipsWrap.querySelectorAll('.t-filter-chip').forEach((c, idx) => c.classList.toggle('active', idx === 0));
@@ -9899,7 +10976,9 @@
                 }
 
                 const combinedDirect = [...(resolved.directStreams || []), ...(resolved.externalStreams || [])];
+                currentSourcesState.directStreams = combinedDirect;
                 currentSourcesState.torrents = resolved.torrentStreams || [];
+                currentSourcesState.errors = resolved.errors || [];
 
                 if (sBadge) sBadge.textContent = combinedDirect.length;
                 if (tBadge) tBadge.textContent = currentSourcesState.torrents.length;
@@ -9952,8 +11031,21 @@
                 return;
             }
 
-            sList.innerHTML = streams.map((s, idx) => {
-                const badgeParts = [s.addonName || s.badge, s.quality, ...(s.hdrTags || []), s.audioBadge, s.size].filter(Boolean);
+            const sr = window.SourceRanker;
+            const dFilter = currentSourcesState.directFilter || 'all';
+            const rankedStreams = (sr && typeof sr.rankAndFilterStreams === 'function')
+                ? sr.rankAndFilterStreams(streams, { filter: dFilter, deduplicate: false })
+                : streams;
+
+            if (rankedStreams.length === 0) {
+                sList.innerHTML = `<div style="text-align: center; padding: 28px; color: #8e94a5;">No streams match the "<b>${escapeHtml(dFilter.toUpperCase())}</b>" filter. Tap <b>All</b> to view all ${streams.length} available sources.</div>`;
+                return;
+            }
+
+            sList.innerHTML = rankedStreams.map((s, idx) => {
+                const rm = s._rankMeta || {};
+                const badgeParts = [s.addonName || s.badge, s.quality, ...(s.hdrTags || []), rm.videoCodec, rm.audioCodec, rm.sourceTag, s.audioBadge, s.size].filter(Boolean);
+                const uniqBadges = Array.from(new Set(badgeParts));
                 const subText = s.description ? escapeHtml(s.description.split('\n').slice(0, 2).join(' • ')) : '';
                 const isExternalOnly = s.streamType === 'external';
                 return `
@@ -9962,7 +11054,7 @@
                             <div class="stream-server-name">${escapeHtml(s.name || s.label || 'Stream')}</div>
                             ${subText && subText !== escapeHtml(s.name || '') ? `<div style="font-size:11px;color:#94a3b8;margin-top:2px;">${subText}</div>` : ''}
                             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;">
-                                ${badgeParts.map(b => `<span class="stream-server-badge" style="background:rgba(56,189,248,0.14);color:#38bdf8;border:1px solid rgba(56,189,248,0.3);">${escapeHtml(b)}</span>`).join('')}
+                                ${uniqBadges.map(b => `<span class="stream-server-badge" style="background:rgba(56,189,248,0.14);color:#38bdf8;border:1px solid rgba(56,189,248,0.3);">${escapeHtml(b)}</span>`).join('')}
                             </div>
                         </div>
                         <div class="stream-server-actions" style="flex-wrap:wrap;">
@@ -9975,11 +11067,11 @@
                 `;
             }).join('');
 
-            const playableDirect = streams.filter(item => item && item.streamType !== 'external');
+            const playableDirect = rankedStreams.filter(item => item && item.streamType !== 'external');
             sList.querySelectorAll('.btn-stream-play').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const idx = parseInt(btn.dataset.idx, 10);
-                    const picked = streams[idx];
+                    const picked = rankedStreams[idx];
                     if (!picked) return;
                     const directList = playableDirect.length > 0 ? playableDirect : [picked];
                     const forcedIdx = directList.indexOf(picked);
@@ -10004,7 +11096,7 @@
             sList.querySelectorAll('.btn-stream-vlc').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const idx = parseInt(btn.dataset.idx, 10);
-                    const s = streams[idx];
+                    const s = rankedStreams[idx];
                     if (!s || !s.url) return;
                     if (window.AndroidBridge && window.AndroidBridge.openInVlc) window.AndroidBridge.openInVlc(s.url, displayTitle);
                     else if (window.AndroidBridge && window.AndroidBridge.openUrl) window.AndroidBridge.openUrl(s.url);
@@ -10015,7 +11107,7 @@
             sList.querySelectorAll('.btn-stream-ext').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const idx = parseInt(btn.dataset.idx, 10);
-                    const s = streams[idx];
+                    const s = rankedStreams[idx];
                     if (!s || !s.url) return;
                     if (window.AndroidBridge && window.AndroidBridge.openExternalPlayer && s.streamType === 'direct') {
                         window.AndroidBridge.openExternalPlayer(s.url, 'video/*', displayTitle);
@@ -10030,7 +11122,7 @@
             sList.querySelectorAll('.btn-stream-copy').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const idx = parseInt(btn.dataset.idx, 10);
-                    const s = streams[idx];
+                    const s = rankedStreams[idx];
                     if (!s || !s.url) return;
                     if (window.AndroidBridge && window.AndroidBridge.copyToClipboard) {
                         window.AndroidBridge.copyToClipboard(s.url, 'Stream URL');
@@ -10057,15 +11149,20 @@
             }
 
             const filter = currentSourcesState.filter.toLowerCase();
-            let filtered = torrents;
-            if (filter === 'dual') {
-                filtered = torrents.filter(t => t.isDualAudio);
-            } else if (filter === 'multi') {
-                filtered = torrents.filter(t => t.isMultiAudio || t.isDualAudio);
-            } else if (filter === 'hindi') {
-                filtered = torrents.filter(t => t.isHindi || (t.audioLanguages && t.audioLanguages.includes('Hindi')) || (t.audioBadge && t.audioBadge.includes('Hindi')));
-            } else if (filter !== 'all') {
-                filtered = torrents.filter(t => t.quality.toLowerCase().includes(filter));
+            const sr = window.SourceRanker;
+            let filtered = (sr && typeof sr.rankAndFilterStreams === 'function')
+                ? sr.rankAndFilterStreams(torrents, { filter, deduplicate: false })
+                : torrents;
+            if (!sr || typeof sr.rankAndFilterStreams !== 'function') {
+                if (filter === 'dual') {
+                    filtered = torrents.filter(t => t.isDualAudio);
+                } else if (filter === 'multi') {
+                    filtered = torrents.filter(t => t.isMultiAudio || t.isDualAudio);
+                } else if (filter === 'hindi') {
+                    filtered = torrents.filter(t => t.isHindi || (t.audioLanguages && t.audioLanguages.includes('Hindi')) || (t.audioBadge && t.audioBadge.includes('Hindi')));
+                } else if (filter !== 'all') {
+                    filtered = torrents.filter(t => t.quality.toLowerCase().includes(filter));
+                }
             }
 
             if (filtered.length === 0) {
@@ -10444,6 +11541,145 @@
         }
         window.closeSourcesModal = closeSourcesModal;
 
+        function setupCloudSyncUI() {
+            const se = window.SyncEngine;
+            if (!se) return;
+            const tokIn = document.getElementById('gistSyncTokenInput');
+            const idIn = document.getElementById('gistSyncIdInput');
+            const passIn = document.getElementById('gistSyncPassInput');
+            const statusEl = document.getElementById('gistSyncStatusText');
+            const syncBtn = document.getElementById('btnSyncGistNow');
+            const pullBtn = document.getElementById('btnPullGistOnly');
+
+            const cfg = se.getGistConfig();
+            if (tokIn && cfg.gistToken) tokIn.value = cfg.gistToken;
+            if (idIn && cfg.gistId) idIn.value = cfg.gistId;
+            if (statusEl && cfg.lastSyncAt) {
+                statusEl.textContent = `${cfg.lastStatus || 'Synced'} • ${new Date(cfg.lastSyncAt).toLocaleString()}`;
+            }
+
+            const runGistSync = async (mode) => {
+                const token = (tokIn && tokIn.value || '').trim();
+                const gistId = (idIn && idIn.value || '').trim();
+                const passphrase = (passIn && passIn.value || '').trim();
+                if (!token) {
+                    showAspectToast('Enter your GitHub Token (gist scope)');
+                    return;
+                }
+                if (statusEl) statusEl.textContent = mode === 'pull-only' ? 'Pulling & decrypting...' : 'Encrypting & syncing two-way...';
+                try {
+                    const res = await se.syncWithGist({ token, gistId, passphrase, mode });
+                    if (idIn && res.gistId) idIn.value = res.gistId;
+                    if (statusEl) {
+                        statusEl.textContent = `✔ Synced (${res.encrypted ? 'AES-256-GCM' : 'Plain'} • ${res.merged.watchHistory.length} history, ${res.merged.watchlist.length} watchlist)`;
+                    }
+                    if (typeof renderStremioAddonsList === 'function') renderStremioAddonsList();
+                    if (typeof renderLibraryPane === 'function') renderLibraryPane();
+                    renderProfilesList();
+                    renderChannels();
+                    showAspectToast('☁️ Cloud Gist Sync complete!');
+                } catch (err) {
+                    if (statusEl) statusEl.textContent = `⚠️ ${err.message}`;
+                    showAspectToast(`Sync failed: ${err.message}`);
+                }
+            };
+            if (syncBtn) syncBtn.onclick = () => runGistSync('two-way');
+            if (pullBtn) pullBtn.onclick = () => runGistSync('pull-only');
+
+            // Trakt Device-Code UI
+            const tClientIn = document.getElementById('traktClientIdInput');
+            const tSecretIn = document.getElementById('traktClientSecretInput');
+            const tPairBtn = document.getElementById('btnTraktPairDevice');
+            const tSyncBtn = document.getElementById('btnTraktSyncNow');
+            const tLogoutBtn = document.getElementById('btnTraktLogout');
+            const tStatusEl = document.getElementById('traktSyncStatusText');
+            const tCodeBox = document.getElementById('traktDeviceCodeBox');
+            let traktPollTimer = null;
+
+            const refreshTraktUi = () => {
+                const auth = se.getTraktAuth();
+                if (tClientIn && auth.clientId) tClientIn.value = auth.clientId;
+                if (tSecretIn && auth.clientSecret) tSecretIn.value = auth.clientSecret;
+                const paired = Boolean(auth.accessToken);
+                if (tSyncBtn) tSyncBtn.style.display = paired ? 'inline-flex' : 'none';
+                if (tLogoutBtn) tLogoutBtn.style.display = paired ? 'inline-flex' : 'none';
+                if (tPairBtn) tPairBtn.style.display = paired ? 'none' : 'inline-flex';
+                if (tStatusEl) {
+                    tStatusEl.textContent = paired
+                        ? `✔ Connected to Trakt${auth.lastSyncAt ? ' • Synced ' + new Date(auth.lastSyncAt).toLocaleString() : ''}`
+                        : 'Not paired. Enter your Trakt API Client ID to pair via TV/Device Code.';
+                }
+            };
+            refreshTraktUi();
+
+            if (tPairBtn) {
+                tPairBtn.onclick = async () => {
+                    const cid = (tClientIn && tClientIn.value || '').trim();
+                    const csec = (tSecretIn && tSecretIn.value || '').trim();
+                    try {
+                        if (traktPollTimer) clearInterval(traktPollTimer);
+                        const codeRes = await se.startTraktDeviceAuth(cid, csec);
+                        if (tCodeBox) {
+                            tCodeBox.style.display = 'block';
+                            tCodeBox.innerHTML = `Open <b>${escapeHtml(codeRes.verification_url || 'https://trakt.tv/activate')}</b> and enter code: <span style="font-size:15px;font-weight:800;color:#38bdf8;letter-spacing:1.5px;">${escapeHtml(codeRes.user_code || '')}</span>`;
+                        }
+                        if (tStatusEl) tStatusEl.textContent = '⏳ Waiting for authorization on trakt.tv/activate...';
+                        const intervalMs = Math.max(3000, (Number(codeRes.interval) || 5) * 1000);
+                        traktPollTimer = setInterval(async () => {
+                            try {
+                                const poll = await se.pollTraktDeviceToken(codeRes.device_code, cid, csec);
+                                if (poll && poll.authenticated) {
+                                    clearInterval(traktPollTimer);
+                                    traktPollTimer = null;
+                                    if (tCodeBox) tCodeBox.style.display = 'none';
+                                    refreshTraktUi();
+                                    showAspectToast('✔ Trakt paired! Syncing now...');
+                                    await se.syncWithTrakt();
+                                    refreshTraktUi();
+                                    if (typeof renderLibraryPane === 'function') renderLibraryPane();
+                                } else if (poll && poll.expired) {
+                                    clearInterval(traktPollTimer);
+                                    traktPollTimer = null;
+                                    if (tStatusEl) tStatusEl.textContent = '⚠️ Trakt device code expired. Try pairing again.';
+                                }
+                            } catch (pe) {
+                                clearInterval(traktPollTimer);
+                                traktPollTimer = null;
+                                if (tStatusEl) tStatusEl.textContent = `⚠️ ${pe.message}`;
+                            }
+                        }, intervalMs);
+                    } catch (err) {
+                        if (tStatusEl) tStatusEl.textContent = `⚠️ ${err.message}`;
+                        showAspectToast(`Trakt error: ${err.message}`);
+                    }
+                };
+            }
+
+            if (tSyncBtn) {
+                tSyncBtn.onclick = async () => {
+                    if (tStatusEl) tStatusEl.textContent = '🔄 Syncing with Trakt.tv...';
+                    try {
+                        const r = await se.syncWithTrakt();
+                        refreshTraktUi();
+                        if (typeof renderLibraryPane === 'function') renderLibraryPane();
+                        showAspectToast(`✔ Trakt synced (${r.historyCount} history, ${r.watchlistCount} watchlist)`);
+                    } catch (err) {
+                        if (tStatusEl) tStatusEl.textContent = `⚠️ ${err.message}`;
+                        showAspectToast(`Trakt sync error: ${err.message}`);
+                    }
+                };
+            }
+
+            if (tLogoutBtn) {
+                tLogoutBtn.onclick = () => {
+                    if (traktPollTimer) clearInterval(traktPollTimer);
+                    se.clearTraktAuth();
+                    refreshTraktUi();
+                    showAspectToast('Disconnected Trakt account');
+                };
+            }
+        }
+
         function handleWebtorTelemetry() {}
         window.handleWebtorTelemetry = handleWebtorTelemetry;
 
@@ -10643,7 +11879,7 @@
             return `
                 <div class="continue-card" data-id="${item.id}" data-type="${item.type}">
                     <div class="continue-thumb-wrap">
-                        <img class="continue-thumb" src="${escapeHtml(thumbImg)}" alt="${escapeHtml(item.title)}" loading="lazy" onerror="this.src='${escapeHtml(item.poster || '')}'">
+                        <img class="continue-thumb" src="${escapeHtml(thumbImg)}" alt="${escapeHtml(item.title)}" loading="lazy" decoding="async" onerror="this.src='${escapeHtml(item.poster || '')}'">
                         <div class="continue-play-overlay">
                             <span class="continue-play-icon">▶</span>
                         </div>
@@ -10786,6 +12022,13 @@
             if (!activeStreamSession || !activeStreamSession.params || activeStreamSession.params.type !== 'series') return;
             const p = activeStreamSession.params;
             const next = resolveNextSeriesEpisode(p);
+            const targetKey = `${p.stremioId || (p.item && (p.item.imdbId || p.item.id)) || 'series'}:S${next.season}:E${next.episode}`;
+            if (window.__pendingNextEpKey === targetKey && (Date.now() - (window.__pendingNextEpAt || 0)) < 12000) {
+                showToast(`Still loading S${next.season} E${next.episode}...`);
+                return;
+            }
+            window.__pendingNextEpKey = targetKey;
+            window.__pendingNextEpAt = Date.now();
             const prefSource = activeStreamSession.preferredSource || null;
             const prevUrl = activeStreamSession.currentStreamUrl || currentRawPlayUrl || currentPlayUrl || '';
             const resumePos = getSavedVodPosition(p.item, 'series', next.season, next.episode);
@@ -10869,7 +12112,199 @@
             renderContinueWatching();
             renderWatchlist();
             if (typeof renderLibraryFranchises === 'function') renderLibraryFranchises();
+            if (typeof renderMediaServerLibrary === 'function') renderMediaServerLibrary();
             renderFavoriteChannels();
+        }
+
+        // -------------------------------------------------------------
+        // PERSONAL MEDIA SERVERS UI (JELLYFIN / EMBY / WEBDAV)
+        // -------------------------------------------------------------
+        let activeMediaServerId = '';
+        let activeMediaServerKind = 'Movie';
+        let activeWebDavFolderStack = [];
+
+        function openConnectMediaServerModal() {
+            const mse = window.MediaServerEngine;
+            if (!mse) return;
+            let overlay = document.getElementById('mediaServerModalOverlay');
+            if (!overlay) {
+                overlay = document.createElement('div');
+                overlay.id = 'mediaServerModalOverlay';
+                overlay.className = 'modal-overlay';
+                overlay.innerHTML = `
+                    <div class="modal-content" style="max-width: 440px; width: 92%; padding: 16px; border-radius: 16px;">
+                        <div class="modal-header" style="padding: 0 0 10px 0;">
+                            <div class="modal-title" style="font-size: 16px; font-weight: 700;">🗄️ Connect Personal Media Server</div>
+                            <button class="modal-close-btn" id="closeMediaServerModalBtn">✕</button>
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:8px;">
+                            <select id="msTypeSelect" class="ott-source-input" style="height:38px;margin:0;">
+                                <option value="jellyfin">Jellyfin Server</option>
+                                <option value="emby">Emby Server</option>
+                                <option value="webdav">WebDAV / HTTP NAS Folder</option>
+                            </select>
+                            <input type="text" id="msNameInput" class="ott-source-input" placeholder="Friendly Name (e.g. Home NAS)" style="height:38px;margin:0;">
+                            <input type="url" id="msUrlInput" class="ott-source-input" placeholder="http://192.168.1.50:8096" style="height:38px;margin:0;">
+                            <input type="text" id="msUserInput" class="ott-source-input" placeholder="Username (optional if API Key provided)" style="height:38px;margin:0;">
+                            <input type="password" id="msPassInput" class="ott-source-input" placeholder="Password (optional)" style="height:38px;margin:0;">
+                            <input type="text" id="msApiKeyInput" class="ott-source-input" placeholder="API Key / Token (Jellyfin/Emby)" style="height:38px;margin:0;">
+                            <div id="msConnectErr" style="font-size:11.5px;color:#f87171;display:none;"></div>
+                            <button id="btnSaveMediaServerConfirm" class="ott-btn-primary" style="margin-top:4px;">🔌 Connect &amp; Save Server</button>
+                        </div>
+                    </div>
+                `;
+                document.body.appendChild(overlay);
+                overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.remove('active'); });
+                document.getElementById('closeMediaServerModalBtn').onclick = () => overlay.classList.remove('active');
+            }
+            const errEl = document.getElementById('msConnectErr');
+            if (errEl) errEl.style.display = 'none';
+            document.getElementById('btnSaveMediaServerConfirm').onclick = async () => {
+                const btn = document.getElementById('btnSaveMediaServerConfirm');
+                btn.disabled = true;
+                btn.textContent = '⏳ Connecting...';
+                if (errEl) errEl.style.display = 'none';
+                try {
+                    const srv = await mse.addOrUpdateServer({
+                        type: document.getElementById('msTypeSelect').value,
+                        name: document.getElementById('msNameInput').value,
+                        baseUrl: document.getElementById('msUrlInput').value,
+                        username: document.getElementById('msUserInput').value,
+                        password: document.getElementById('msPassInput').value,
+                        apiKey: document.getElementById('msApiKeyInput').value
+                    });
+                    activeMediaServerId = srv.id;
+                    activeWebDavFolderStack = [];
+                    overlay.classList.remove('active');
+                    renderMediaServerLibrary();
+                    showAspectToast(`✔ Connected to ${srv.name}`);
+                } catch (err) {
+                    if (errEl) { errEl.textContent = err.message; errEl.style.display = 'block'; }
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = '🔌 Connect & Save Server';
+                }
+            };
+            overlay.classList.add('active');
+        }
+
+        async function renderMediaServerLibrary() {
+            const mse = window.MediaServerEngine;
+            const countEl = document.getElementById('mediaServerCount');
+            const chipsEl = document.getElementById('mediaServerChips');
+            const modeBar = document.getElementById('mediaServerModeBar');
+            const grid = document.getElementById('mediaServerGrid');
+            const connectBtn = document.getElementById('btnConnectMediaServer');
+            if (connectBtn) connectBtn.onclick = openConnectMediaServerModal;
+            if (!mse || !grid || !chipsEl) return;
+
+            const servers = mse.getServers();
+            if (countEl) countEl.textContent = `${servers.length} ${servers.length === 1 ? 'server' : 'servers'}`;
+
+            if (servers.length === 0) {
+                chipsEl.innerHTML = '';
+                if (modeBar) modeBar.style.display = 'none';
+                grid.innerHTML = '<div style="grid-column: 1/-1; padding: 18px; text-align: center; color: #8e94a5; font-size: 13px;">No personal media servers connected. Tap <b>+ Connect Server</b> to browse your Jellyfin, Emby, or WebDAV/HTTP NAS folders.</div>';
+                return;
+            }
+
+            if (!activeMediaServerId || !servers.some(s => s.id === activeMediaServerId)) {
+                activeMediaServerId = servers[0].id;
+                activeWebDavFolderStack = [];
+            }
+            const curSrv = servers.find(s => s.id === activeMediaServerId) || servers[0];
+
+            chipsEl.innerHTML = servers.map(s => `
+                <div style="display:inline-flex;align-items:center;gap:4px;">
+                    <button class="franchise-chip-btn ${s.id === curSrv.id ? 'active' : ''}" data-srv-id="${escapeHtml(s.id)}">
+                        ${s.type === 'webdav' ? '📁' : '🗄️'} ${escapeHtml(s.name)}
+                    </button>
+                    <button class="franchise-chip-btn btn-remove-srv" data-srv-id="${escapeHtml(s.id)}" style="padding:3px 6px;color:#f87171;" title="Disconnect">✕</button>
+                </div>
+            `).join('');
+
+            chipsEl.querySelectorAll('button[data-srv-id]:not(.btn-remove-srv)').forEach(btn => {
+                btn.onclick = () => {
+                    activeMediaServerId = btn.dataset.srvId;
+                    activeWebDavFolderStack = [];
+                    renderMediaServerLibrary();
+                };
+            });
+            chipsEl.querySelectorAll('.btn-remove-srv').forEach(btn => {
+                btn.onclick = () => {
+                    mse.removeServer(btn.dataset.srvId);
+                    renderMediaServerLibrary();
+                };
+            });
+
+            if (curSrv.type === 'webdav') {
+                if (modeBar) modeBar.style.display = 'none';
+                const folderUrl = activeWebDavFolderStack.length > 0 ? activeWebDavFolderStack[activeWebDavFolderStack.length - 1] : curSrv.baseUrl;
+                grid.innerHTML = '<div style="grid-column: 1/-1; padding: 20px; text-align: center; color: #94a3b8;">Loading folder contents...</div>';
+                try {
+                    const entries = await mse.listWebDavDirectory(curSrv, folderUrl);
+                    const backHtml = activeWebDavFolderStack.length > 0
+                        ? `<button class="franchise-chip-btn" id="btnWebDavUp" style="grid-column:1/-1;justify-self:start;">← Back Up Folder</button>`
+                        : '';
+                    if (entries.length === 0) {
+                        grid.innerHTML = `${backHtml}<div style="grid-column:1/-1;padding:18px;text-align:center;color:#8e94a5;">No video files or subfolders in this directory.</div>`;
+                    } else {
+                        grid.innerHTML = backHtml + entries.map((e, idx) => `
+                            <div class="library-franchise-card webdav-entry-card" data-idx="${idx}" style="cursor:pointer;padding:10px;display:flex;align-items:center;gap:10px;">
+                                <span style="font-size:20px;">${e.isDir ? '📁' : '🎬'}</span>
+                                <div style="min-width:0;flex:1;">
+                                    <div style="font-size:12.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(e.name)}</div>
+                                    <div style="font-size:11px;color:#94a3b8;">${e.isDir ? 'Folder' : (e.sizeBytes > 0 ? `${(e.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : 'Direct Video')}</div>
+                                </div>
+                            </div>
+                        `).join('');
+                        grid.querySelectorAll('.webdav-entry-card').forEach(card => {
+                            card.onclick = () => {
+                                const e = entries[parseInt(card.dataset.idx, 10)];
+                                if (!e) return;
+                                if (e.isDir) {
+                                    activeWebDavFolderStack.push(e.url);
+                                    renderMediaServerLibrary();
+                                } else if (e.playbackUrl) {
+                                    playStreamInApp(e.playbackUrl, e.name, curSrv.name, null, { streamType: 'direct' });
+                                }
+                            };
+                        });
+                    }
+                    document.getElementById('btnWebDavUp')?.addEventListener('click', () => {
+                        activeWebDavFolderStack.pop();
+                        renderMediaServerLibrary();
+                    });
+                } catch (err) {
+                    grid.innerHTML = `<div style="grid-column:1/-1;padding:18px;text-align:center;color:#f87171;">Failed loading folder: ${escapeHtml(err.message)}</div>`;
+                }
+                return;
+            }
+
+            if (modeBar) {
+                modeBar.style.display = 'flex';
+                modeBar.querySelectorAll('.t-filter-chip').forEach(c => {
+                    c.classList.toggle('active', c.dataset.msKind === activeMediaServerKind);
+                    c.onclick = () => {
+                        activeMediaServerKind = c.dataset.msKind || 'Movie';
+                        renderMediaServerLibrary();
+                    };
+                });
+            }
+
+            grid.innerHTML = '<div style="grid-column: 1/-1; padding: 20px; text-align: center; color: #94a3b8;">Loading personal library...</div>';
+            try {
+                const items = await mse.fetchJellyfinLibrary(curSrv, { kind: activeMediaServerKind, limit: 30 });
+                if (items.length === 0) {
+                    grid.innerHTML = '<div style="grid-column: 1/-1; padding: 20px; text-align: center; color: #8e94a5;">No items found in this category.</div>';
+                    return;
+                }
+                rememberMediaItems(items);
+                grid.innerHTML = items.map(it => buildDiscoveryCardHtml(it)).join('');
+                attachMediaCardEvents(grid);
+            } catch (err) {
+                grid.innerHTML = `<div style="grid-column: 1/-1; padding: 18px; text-align: center; color: #f87171;">Failed contacting ${escapeHtml(curSrv.name)}: ${escapeHtml(err.message)}</div>`;
+            }
         }
 
         // -------------------------------------------------------------
@@ -11376,7 +12811,7 @@
             const badgeInitials = getBadgeText(ch.title);
 
             const logoHtml = (ch.logo && ch.logo.startsWith('http')) ?
-                `<img class="card-logo" src="${escapeHtml(ch.logo)}" loading="lazy" alt="${safeTitle}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+                `<img class="card-logo" src="${escapeHtml(ch.logo)}" loading="lazy" decoding="async" alt="${safeTitle}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
                  <div class="card-logo-fallback" style="display: none;">${badgeInitials}</div>` :
                 `<div class="card-logo-fallback">${badgeInitials}</div>`;
 
@@ -11596,12 +13031,16 @@
                     <button id="btnInstallStremioAddon" class="ott-btn-primary" style="width:auto;margin:0;padding:0 14px;white-space:nowrap;">+ Install</button>
                 </div>
 
-                <div class="ott-preset-label">Legal / Open-Source Built-in Addons:</div>
+                <div class="ott-preset-label">Legal / Open-Source Built-in &amp; Community Presets:</div>
                 <div class="stremio-preset-grid">
                     <button class="ott-preset-chip stremio-preset-chip" data-manifest="https://v3-cinemeta.strem.io/manifest.json">🎬 Cinemeta</button>
                     <button class="ott-preset-chip stremio-preset-chip" data-manifest="https://opensubtitles-v3.strem.io/manifest.json">💬 OpenSubtitles v3</button>
                     <button class="ott-preset-chip stremio-preset-chip" data-manifest="builtin://open-cinema/manifest.json">🎥 Open Cinema</button>
+                    <button class="ott-preset-chip stremio-preset-chip" data-manifest="https://anime-kitsu.strem.fun/manifest.json">🎌 Kitsu Anime (Catalog)</button>
                     <button class="ott-preset-chip" id="btnResetStremioDefaults" style="color:#38bdf8;">↺ Reset Defaults</button>
+                </div>
+                <div style="font-size:11px;color:#94a3b8;margin:4px 0 8px;line-height:1.35;">
+                    💡 Supports any Stremio v3 manifest URL including self-hosted <b>AIOStreams</b>, <b>AIOMetadata</b>, <b>AIOLists</b>, or <b>M3U/Xtream IPTV</b> bridges.
                 </div>
 
                 <div class="ott-preset-label">Installed Stremio Addons:</div>
@@ -11649,9 +13088,45 @@
                     <button id="btnSaveProfile" class="ott-btn-secondary" style="white-space:nowrap;">💾 Save Current</button>
                 </div>
                 <div id="savedProfilesList" style="max-height:140px;overflow-y:auto;margin-bottom:10px;"></div>
-                <div style="display:flex;gap:8px;">
+                <div style="display:flex;gap:8px;margin-bottom:14px;">
                     <button id="btnExportBackup" class="ott-btn-primary" style="flex:1;">📤 Export Backup JSON</button>
                     <button id="btnImportBackup" class="ott-btn-secondary" style="flex:1;">📥 Import Backup JSON</button>
+                </div>
+
+                <!-- Encrypted GitHub Gist Cross-Device Sync -->
+                <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(56,189,248,0.22);border-radius:10px;padding:10px;margin-bottom:10px;">
+                    <div style="font-size:12.5px;font-weight:700;color:#38bdf8;margin-bottom:6px;">☁️ Encrypted Cross-Device Cloud Sync (GitHub Gist)</div>
+                    <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;line-height:1.35;">Sync Watch History, Watchlist, Addons &amp; Universes between Android &amp; Desktop using your own private Gist (optional AES-256-GCM passphrase).</div>
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                        <input type="password" id="gistSyncTokenInput" class="ott-source-input" placeholder="GitHub Token (gist scope)" style="height:34px;font-size:12px;">
+                        <div style="display:flex;gap:6px;">
+                            <input type="text" id="gistSyncIdInput" class="ott-source-input" placeholder="Gist ID (auto-created if blank)" style="flex:1;height:34px;font-size:12px;">
+                            <input type="password" id="gistSyncPassInput" class="ott-source-input" placeholder="Encryption Passphrase" style="flex:1;height:34px;font-size:12px;">
+                        </div>
+                        <div style="display:flex;gap:6px;">
+                            <button id="btnSyncGistNow" class="ott-btn-primary" style="flex:1;padding:7px 10px;font-size:12px;">☁️ Sync Two-Way Now</button>
+                            <button id="btnPullGistOnly" class="ott-btn-secondary" style="padding:7px 10px;font-size:12px;">📥 Pull</button>
+                        </div>
+                        <div id="gistSyncStatusText" style="font-size:11px;color:#94a3b8;">Not synced yet.</div>
+                    </div>
+                </div>
+
+                <!-- Trakt.tv Device-Code Watch History Sync -->
+                <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:10px;">
+                    <div style="font-size:12.5px;font-weight:700;color:#fff;margin-bottom:6px;">🎞️ Trakt.tv Device-Code Sync (Optional)</div>
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                        <div style="display:flex;gap:6px;">
+                            <input type="text" id="traktClientIdInput" class="ott-source-input" placeholder="Trakt API Client ID" style="flex:1;height:34px;font-size:12px;">
+                            <input type="password" id="traktClientSecretInput" class="ott-source-input" placeholder="Client Secret (if required)" style="flex:1;height:34px;font-size:12px;">
+                        </div>
+                        <div id="traktDeviceCodeBox" style="display:none;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.35);border-radius:8px;padding:8px;font-size:12px;color:#e2e8f0;text-align:center;"></div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <button id="btnTraktPairDevice" class="ott-btn-secondary" style="flex:1;padding:7px 10px;font-size:12px;">🔑 Pair via Device Code</button>
+                            <button id="btnTraktSyncNow" class="ott-btn-primary" style="display:none;flex:1;padding:7px 10px;font-size:12px;">🔄 Sync Trakt</button>
+                            <button id="btnTraktLogout" class="ott-btn-secondary" style="display:none;padding:7px 10px;font-size:12px;color:#f87171;">Disconnect</button>
+                        </div>
+                        <div id="traktSyncStatusText" style="font-size:11px;color:#94a3b8;">Not paired.</div>
+                    </div>
                 </div>
             </div>
             </div>

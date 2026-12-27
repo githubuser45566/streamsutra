@@ -1,5 +1,7 @@
 package org.streamsutra.app;
 
+import org.json.JSONObject;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -11,10 +13,18 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
@@ -34,8 +44,11 @@ final class VodRangeProxy {
     static final class Session {
         final long playSeq;
         final String originalUrl;
+        final String initialOrigin;
         final String userAgent;
         final String initialReferer;
+        final String extraHeadersJson;
+        final Map<String, String> sanitizedExtraHeaders;
         final long totalBytes;
         volatile String resolvedUrl;
         volatile boolean closed = false;
@@ -43,11 +56,18 @@ final class VodRangeProxy {
         final AtomicLong highestByteOffset = new AtomicLong(0L);
 
         Session(long playSeq, String originalUrl, String resolvedUrl, String userAgent, String initialReferer, long totalBytes) {
+            this(playSeq, originalUrl, resolvedUrl, userAgent, initialReferer, null, totalBytes);
+        }
+
+        Session(long playSeq, String originalUrl, String resolvedUrl, String userAgent, String initialReferer, String extraHeadersJson, long totalBytes) {
             this.playSeq = playSeq;
             this.originalUrl = originalUrl;
+            this.initialOrigin = extractOriginKey(originalUrl);
             this.resolvedUrl = resolvedUrl;
             this.userAgent = userAgent;
             this.initialReferer = initialReferer;
+            this.extraHeadersJson = extraHeadersJson;
+            this.sanitizedExtraHeaders = parseSanitizedExtraHeaders(extraHeadersJson);
             this.totalBytes = totalBytes;
         }
 
@@ -68,12 +88,26 @@ final class VodRangeProxy {
         }
     }
 
-    private ServerSocket mServerSocket;
+    private volatile ServerSocket mServerSocket;
     private int mPort = -1;
     private volatile Session mActiveSession = null;
     private final ExecutorService mAcceptExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mConnExecutor = Executors.newCachedThreadPool();
-    private final ExecutorService mChunkExecutor = Executors.newFixedThreadPool(3);
+    private final ThreadPoolExecutor mChunkExecutor = new ThreadPoolExecutor(
+            4,
+            8,
+            30L,
+            TimeUnit.SECONDS,
+            new SynchronousQueue<>(),
+            (r, executor) -> {
+                if (r instanceof LookaheadTask) {
+                    StreamingChunk curChunk = ((LookaheadTask) r).chunk;
+                    curChunk.poolRejected = true;
+                    curChunk.error = new IOException("Lookahead pool saturated");
+                    curChunk.blocks.offer(EOF_SENTINEL);
+                }
+            }
+    );
 
     synchronized boolean ensureStarted() {
         if (mServerSocket != null && !mServerSocket.isClosed() && mPort > 0) {
@@ -92,11 +126,15 @@ final class VodRangeProxy {
     }
 
     Session openSession(long playSeq, String originalUrl, String resolvedUrl, String userAgent, String referer, long totalBytes) {
+        return openSession(playSeq, originalUrl, resolvedUrl, userAgent, referer, null, totalBytes);
+    }
+
+    Session openSession(long playSeq, String originalUrl, String resolvedUrl, String userAgent, String referer, String extraHeadersJson, long totalBytes) {
         Session prev = mActiveSession;
         if (prev != null) {
             prev.close();
         }
-        Session s = new Session(playSeq, originalUrl, resolvedUrl, userAgent, referer, totalBytes);
+        Session s = new Session(playSeq, originalUrl, resolvedUrl, userAgent, referer, extraHeadersJson, totalBytes);
         mActiveSession = s;
         return s;
     }
@@ -133,10 +171,123 @@ final class VodRangeProxy {
         return urlStr.contains("X-Amz-Signature=") || urlStr.contains("r2.cloudflarestorage.com");
     }
 
+    static String extractOriginKey(String urlStr) {
+        if (urlStr == null || urlStr.isEmpty()) return null;
+        try {
+            URL u = new URL(urlStr);
+            String proto = u.getProtocol();
+            String host = u.getHost();
+            if (proto == null || host == null || host.isEmpty()) return null;
+            int port = u.getPort();
+            if (port == -1) port = u.getDefaultPort();
+            return proto.toLowerCase(Locale.US) + "://" + host.toLowerCase(Locale.US) + ":" + port;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static Map<String, String> parseSanitizedExtraHeaders(String extraHeadersJson) {
+        if (extraHeadersJson == null || extraHeadersJson.trim().isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> out = new HashMap<>();
+        try {
+            JSONObject obj = new JSONObject(extraHeadersJson);
+            Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String rawKey = keys.next();
+                if (rawKey == null) continue;
+                String cleanKey = rawKey.replaceAll("[\\r\\n:]", "").trim();
+                if (cleanKey.isEmpty()) continue;
+                if ("Host".equalsIgnoreCase(cleanKey)
+                        || "Range".equalsIgnoreCase(cleanKey)
+                        || "Content-Length".equalsIgnoreCase(cleanKey)
+                        || "Connection".equalsIgnoreCase(cleanKey)) {
+                    continue;
+                }
+                String canonicalKey = null;
+                if ("Authorization".equalsIgnoreCase(cleanKey)) canonicalKey = "Authorization";
+                else if ("Cookie".equalsIgnoreCase(cleanKey)) canonicalKey = "Cookie";
+                else if ("Origin".equalsIgnoreCase(cleanKey)) canonicalKey = "Origin";
+                else if ("Referer".equalsIgnoreCase(cleanKey)) canonicalKey = "Referer";
+                else if ("User-Agent".equalsIgnoreCase(cleanKey)) canonicalKey = "User-Agent";
+                if (canonicalKey == null) continue;
+
+                String rawVal = obj.optString(rawKey, "");
+                if (rawVal == null) continue;
+                String cleanVal = rawVal.replaceAll("[\\r\\n]", "").trim();
+                if (!cleanVal.isEmpty()) {
+                    out.put(canonicalKey, cleanVal);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(out);
+    }
+
+    private static void applyRequestHeaders(HttpURLConnection conn, String targetUrl, String initialOrigin, String userAgent, String referer, Map<String, String> extraHeaders) {
+        String curOrigin = extractOriginKey(targetUrl);
+        boolean sameOrigin = (initialOrigin != null && initialOrigin.equals(curOrigin));
+        boolean presigned = isPresignedStorageUrl(targetUrl);
+
+        String effectiveUa = (userAgent != null && !userAgent.isEmpty()) ? userAgent : null;
+        if (effectiveUa == null && extraHeaders != null) {
+            effectiveUa = extraHeaders.get("User-Agent");
+        }
+        if (effectiveUa != null && !effectiveUa.isEmpty()) {
+            conn.setRequestProperty("User-Agent", effectiveUa.replaceAll("[\\r\\n]", "").trim());
+        }
+
+        if (sameOrigin) {
+            if (extraHeaders != null && !extraHeaders.isEmpty()) {
+                for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                    String k = entry.getKey();
+                    if ("User-Agent".equalsIgnoreCase(k)) continue;
+                    if ("Referer".equalsIgnoreCase(k) && presigned) continue;
+                    if ("Authorization".equalsIgnoreCase(k)
+                            || "Cookie".equalsIgnoreCase(k)
+                            || "Origin".equalsIgnoreCase(k)
+                            || "Referer".equalsIgnoreCase(k)) {
+                        conn.setRequestProperty(k, entry.getValue());
+                    }
+                }
+            }
+            if (referer != null && !referer.isEmpty() && !presigned) {
+                conn.setRequestProperty("Referer", referer.replaceAll("[\\r\\n]", "").trim());
+            }
+        }
+    }
+
+    private static void drainAndCloseErrorStream(HttpURLConnection conn) {
+        if (conn == null) return;
+        InputStream err = null;
+        try {
+            err = conn.getErrorStream();
+            if (err != null) {
+                byte[] buf = new byte[4096];
+                int total = 0;
+                int n;
+                while (total < 65536 && (n = err.read(buf)) != -1) {
+                    total += n;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (err != null) {
+                try { err.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
     static ProbeResult probeRangeSupport(String cleanUrl, String userAgent, String referer) {
-        if (cleanUrl == null || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
+        return probeRangeSupport(cleanUrl, userAgent, referer, null);
+    }
+
+    static ProbeResult probeRangeSupport(String cleanUrl, String userAgent, String referer, String extraHeadersJson) {
+        if (!MainActivity.isAllowedHttpUrl(cleanUrl) || !MainActivity.isSafeResolvedHttpDestination(cleanUrl, cleanUrl)) {
             return new ProbeResult(cleanUrl, -1L, false);
         }
+        final String initialOrigin = extractOriginKey(cleanUrl);
+        final Map<String, String> extraHeaders = parseSanitizedExtraHeaders(extraHeadersJson);
         HttpURLConnection conn = null;
         try {
             String cur = cleanUrl;
@@ -147,20 +298,16 @@ final class VodRangeProxy {
                 conn.setConnectTimeout(7000);
                 conn.setReadTimeout(7000);
                 conn.setRequestProperty("Range", "bytes=0-0");
-                if (userAgent != null && !userAgent.isEmpty()) {
-                    conn.setRequestProperty("User-Agent", userAgent);
-                }
-                if (referer != null && !referer.isEmpty() && !isPresignedStorageUrl(cur)) {
-                    conn.setRequestProperty("Referer", referer);
-                }
+                applyRequestHeaders(conn, cur, initialOrigin, userAgent, referer, extraHeaders);
                 int code = conn.getResponseCode();
                 if (code >= 300 && code < 400) {
                     String loc = conn.getHeaderField("Location");
+                    drainAndCloseErrorStream(conn);
                     conn.disconnect();
                     conn = null;
                     if (loc == null || loc.isEmpty()) break;
                     cur = new URL(new URL(cur), loc).toString();
-                    if (!MainActivity.isAllowedHttpUrl(cur)) break;
+                    if (!MainActivity.isAllowedHttpUrl(cur) || !MainActivity.isSafeResolvedHttpDestination(cleanUrl, cur)) break;
                     continue;
                 }
                 long total = -1L;
@@ -175,8 +322,10 @@ final class VodRangeProxy {
                     }
                     supportsRanges = (total > 65536L);
                 } else if (code == 200) {
-                    long len = conn.getContentLengthLong();
+                    long len = HttpProxyHelper.getContentLengthSafe(conn);
                     if (len > 4096L) total = len;
+                } else {
+                    drainAndCloseErrorStream(conn);
                 }
                 return new ProbeResult(cur, total, supportsRanges);
             }
@@ -201,11 +350,65 @@ final class VodRangeProxy {
         }
     }
 
+    private static final byte[] EOF_SENTINEL = new byte[0];
+
+    private static final class StreamingChunk {
+        final long startByte;
+        final BlockingQueue<byte[]> blocks = new LinkedBlockingQueue<>();
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        volatile IOException error = null;
+        volatile boolean poolRejected = false;
+        volatile HttpURLConnection activeConn = null;
+        volatile InputStream activeStream = null;
+
+        StreamingChunk(long startByte) {
+            this.startByte = startByte;
+        }
+
+        void cancel() {
+            cancelled.set(true);
+            HttpURLConnection conn = activeConn;
+            activeConn = null;
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+            InputStream is = activeStream;
+            activeStream = null;
+            if (is != null) {
+                try { is.close(); } catch (Exception ignored) {}
+            }
+            blocks.offer(EOF_SENTINEL);
+        }
+    }
+
+    private static final class LookaheadTask implements Runnable {
+        final StreamingChunk chunk;
+        private final Runnable task;
+
+        LookaheadTask(StreamingChunk chunk, Runnable task) {
+            this.chunk = chunk;
+            this.task = task;
+        }
+
+        @Override
+        public void run() {
+            task.run();
+        }
+    }
+
+    private StreamingChunk startLookaheadChunk(Session session, long startByte, long endByte, AtomicBoolean reqCancelled) {
+        final StreamingChunk sc = new StreamingChunk(startByte);
+        mChunkExecutor.execute(new LookaheadTask(sc, () -> streamLookaheadBlocks(session, startByte, endByte, reqCancelled, sc)));
+        return sc;
+    }
+
     private void handleClient(Socket client) {
         AtomicBoolean reqCancelled = new AtomicBoolean(false);
-        Future<byte[]> lookaheadFuture = null;
+        StreamingChunk nextChunk = null;
         try {
             client.setSoTimeout(30000);
+            try { client.setTcpNoDelay(true); } catch (Exception ignored) {}
+            try { client.setSendBufferSize(65536); } catch (Exception ignored) {}
             BufferedInputStream in = new BufferedInputStream(client.getInputStream());
             String requestLine = readAsciiLine(in);
             if (requestLine == null || requestLine.isEmpty()) {
@@ -290,40 +493,74 @@ final class VodRangeProxy {
             }
 
             long offset = startByte;
-            long lookaheadOffset = -1L;
             while (offset <= endByte && !session.closed && !reqCancelled.get()) {
                 long chunkEnd = Math.min(endByte, offset + CHUNK_SIZE_BYTES - 1L);
+                long followingStart = chunkEnd + 1L;
 
-                // Kick off lookahead for the next 4 MiB chunk in parallel
-                long nextChunkStart = chunkEnd + 1L;
-                if (lookaheadFuture == null && nextChunkStart <= endByte && !session.closed && !reqCancelled.get()) {
-                    long nextChunkEnd = Math.min(endByte, nextChunkStart + CHUNK_SIZE_BYTES - 1L);
-                    lookaheadOffset = nextChunkStart;
-                    final long lStart = nextChunkStart;
-                    final long lEnd = nextChunkEnd;
-                    lookaheadFuture = mChunkExecutor.submit(() -> fetchRangeChunkToBytes(session, lStart, lEnd, reqCancelled));
-                }
-
-                if (lookaheadFuture != null && lookaheadOffset == offset) {
-                    Future<byte[]> curFuture = lookaheadFuture;
-                    lookaheadFuture = null;
-                    lookaheadOffset = -1L;
-                    // Immediately schedule the following lookahead chunk while writing this one
-                    if (nextChunkStart <= endByte && !session.closed && !reqCancelled.get()) {
-                        long nextChunkEnd = Math.min(endByte, nextChunkStart + CHUNK_SIZE_BYTES - 1L);
-                        lookaheadOffset = nextChunkStart;
-                        final long lStart = nextChunkStart;
-                        final long lEnd = nextChunkEnd;
-                        lookaheadFuture = mChunkExecutor.submit(() -> fetchRangeChunkToBytes(session, lStart, lEnd, reqCancelled));
+                if (nextChunk != null && nextChunk.startByte == offset) {
+                    StreamingChunk curChunk = nextChunk;
+                    nextChunk = null;
+                    long streamedFromQueue = 0L;
+                    boolean chunkFinished = false;
+                    try {
+                        if (followingStart <= endByte && !session.closed && !reqCancelled.get()) {
+                            long followingEnd = Math.min(endByte, followingStart + CHUNK_SIZE_BYTES - 1L);
+                            nextChunk = startLookaheadChunk(session, followingStart, followingEnd, reqCancelled);
+                        }
+                        while (!session.closed && !reqCancelled.get()) {
+                            byte[] block = curChunk.blocks.poll(250L, TimeUnit.MILLISECONDS);
+                            if (block == null) {
+                                try {
+                                    rawOut.flush();
+                                } catch (IOException clientErr) {
+                                    reqCancelled.set(true);
+                                    throw clientErr;
+                                }
+                                continue;
+                            }
+                            if (block == EOF_SENTINEL) {
+                                chunkFinished = true;
+                                break;
+                            }
+                            try {
+                                rawOut.write(block);
+                                if (curChunk.blocks.isEmpty()) {
+                                    rawOut.flush();
+                                }
+                                streamedFromQueue += block.length;
+                            } catch (IOException clientErr) {
+                                reqCancelled.set(true);
+                                throw clientErr;
+                            }
+                        }
+                        try {
+                            rawOut.flush();
+                        } catch (IOException clientErr) {
+                            reqCancelled.set(true);
+                            throw clientErr;
+                        }
+                    } finally {
+                        if (!chunkFinished) {
+                            curChunk.cancel();
+                        }
                     }
-                    byte[] chunkData = curFuture.get();
-                    if (chunkData == null || chunkData.length == 0 || session.closed || reqCancelled.get()) {
-                        break;
+                    if (curChunk.poolRejected && streamedFromQueue == 0L) {
+                        long streamed = streamRangeChunkDirect(session, offset, chunkEnd, rawOut, reqCancelled);
+                        if (streamed <= 0L) {
+                            break;
+                        }
+                        offset += streamed;
+                    } else {
+                        if (streamedFromQueue <= 0L || curChunk.error != null) {
+                            break;
+                        }
+                        offset += streamedFromQueue;
                     }
-                    rawOut.write(chunkData);
-                    rawOut.flush();
-                    offset += chunkData.length;
                 } else {
+                    if (nextChunk == null && followingStart <= endByte && !session.closed && !reqCancelled.get()) {
+                        long followingEnd = Math.min(endByte, followingStart + CHUNK_SIZE_BYTES - 1L);
+                        nextChunk = startLookaheadChunk(session, followingStart, followingEnd, reqCancelled);
+                    }
                     long streamed = streamRangeChunkDirect(session, offset, chunkEnd, rawOut, reqCancelled);
                     if (streamed <= 0L) {
                         break;
@@ -339,7 +576,7 @@ final class VodRangeProxy {
         } catch (Exception ignored) {
         } finally {
             reqCancelled.set(true);
-            if (lookaheadFuture != null) lookaheadFuture.cancel(true);
+            if (nextChunk != null) nextChunk.cancel();
             try { client.close(); } catch (Exception ignored) {}
         }
     }
@@ -364,20 +601,22 @@ final class VodRangeProxy {
                         conn = null;
                         if (loc == null || loc.isEmpty()) break;
                         cur = new URL(new URL(cur), loc).toString();
-                        if (!MainActivity.isAllowedHttpUrl(cur)) return written;
+                        if (!MainActivity.isAllowedHttpUrl(cur) || !MainActivity.isSafeResolvedHttpDestination(session.originalUrl, cur)) return written;
                         continue;
                     }
                     if ((code == 403 || code == 410) && !refreshedUrl && !session.originalUrl.equals(session.resolvedUrl)) {
+                        drainAndCloseErrorStream(conn);
                         conn.disconnect();
                         conn = null;
                         refreshedUrl = true;
-                        ProbeResult fresh = probeRangeSupport(session.originalUrl, session.userAgent, session.initialReferer);
+                        ProbeResult fresh = probeRangeSupport(session.originalUrl, session.userAgent, session.initialReferer, session.extraHeadersJson);
                         if (fresh.resolvedUrl != null && !fresh.resolvedUrl.isEmpty()) {
                             session.resolvedUrl = fresh.resolvedUrl;
                         }
                         break;
                     }
                     if (code != 206) {
+                        drainAndCloseErrorStream(conn);
                         throw new IOException("Expected 206 Partial Content, got " + code);
                     }
                     byte[] buf = new byte[32768];
@@ -431,72 +670,89 @@ final class VodRangeProxy {
         return written;
     }
 
-    private byte[] fetchRangeChunkToBytes(Session session, long startByte, long endByte, AtomicBoolean cancelled) {
+    private void streamLookaheadBlocks(Session session, long startByte, long endByte, AtomicBoolean reqCancelled, StreamingChunk outChunk) {
         boolean refreshedUrl = false;
-        for (int attempt = 0; attempt < 3; attempt++) {
-            if (session.closed || cancelled.get()) return null;
-            HttpURLConnection conn = null;
-            try {
-                String cur = session.resolvedUrl;
-                for (int hop = 0; hop < 5; hop++) {
-                    if (session.closed || cancelled.get()) return null;
-                    conn = openRangeConnection(cur, startByte, endByte, session);
-                    int code = conn.getResponseCode();
-                    if (code >= 300 && code < 400) {
-                        String loc = conn.getHeaderField("Location");
-                        conn.disconnect();
-                        conn = null;
-                        if (loc == null || loc.isEmpty()) break;
-                        cur = new URL(new URL(cur), loc).toString();
-                        if (!MainActivity.isAllowedHttpUrl(cur)) return null;
-                        continue;
-                    }
-                    if ((code == 403 || code == 410) && !refreshedUrl && !session.originalUrl.equals(session.resolvedUrl)) {
-                        conn.disconnect();
-                        conn = null;
-                        refreshedUrl = true;
-                        ProbeResult fresh = probeRangeSupport(session.originalUrl, session.userAgent, session.initialReferer);
-                        if (fresh.resolvedUrl != null && !fresh.resolvedUrl.isEmpty()) {
-                            session.resolvedUrl = fresh.resolvedUrl;
+        long totalNeeded = (endByte - startByte) + 1L;
+        long readTotal = 0L;
+        try {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (session.closed || reqCancelled.get() || outChunk.cancelled.get() || readTotal >= totalNeeded) return;
+                long curStart = startByte + readTotal;
+                HttpURLConnection conn = null;
+                try {
+                    String cur = session.resolvedUrl;
+                    for (int hop = 0; hop < 5; hop++) {
+                        if (session.closed || reqCancelled.get() || outChunk.cancelled.get()) return;
+                        conn = openRangeConnection(cur, curStart, endByte, session);
+                        outChunk.activeConn = conn;
+                        if (outChunk.cancelled.get()) return;
+                        int code = conn.getResponseCode();
+                        if (code >= 300 && code < 400) {
+                            String loc = conn.getHeaderField("Location");
+                            drainAndCloseErrorStream(conn);
+                            outChunk.activeConn = null;
+                            conn.disconnect();
+                            conn = null;
+                            if (loc == null || loc.isEmpty()) break;
+                            cur = new URL(new URL(cur), loc).toString();
+                            if (!MainActivity.isAllowedHttpUrl(cur) || !MainActivity.isSafeResolvedHttpDestination(session.originalUrl, cur)) return;
+                            continue;
                         }
-                        break;
-                    }
-                    if (code != 206) {
-                        throw new IOException("Expected 206 Partial Content, got " + code);
-                    }
-                    long maxBytes = (endByte - startByte) + 1L;
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(CHUNK_SIZE_BYTES + 1024L, maxBytes));
-                    byte[] buf = new byte[32768];
-                    long readSoFar = 0L;
-                    try (InputStream is = conn.getInputStream()) {
-                        int n;
-                        while (readSoFar < maxBytes && (n = is.read(buf, 0, (int) Math.min(buf.length, maxBytes - readSoFar))) != -1) {
-                            if (session.closed || cancelled.get()) return null;
-                            baos.write(buf, 0, n);
-                            readSoFar += n;
-                            session.upstreamBytesRead.addAndGet(n);
+                        if ((code == 403 || code == 410) && !refreshedUrl && !session.originalUrl.equals(session.resolvedUrl)) {
+                            drainAndCloseErrorStream(conn);
+                            outChunk.activeConn = null;
+                            conn.disconnect();
+                            conn = null;
+                            refreshedUrl = true;
+                            ProbeResult fresh = probeRangeSupport(session.originalUrl, session.userAgent, session.initialReferer, session.extraHeadersJson);
+                            if (fresh.resolvedUrl != null && !fresh.resolvedUrl.isEmpty()) {
+                                session.resolvedUrl = fresh.resolvedUrl;
+                            }
+                            break;
                         }
+                        if (code != 206) {
+                            drainAndCloseErrorStream(conn);
+                            throw new IOException("Expected 206 Partial Content, got " + code);
+                        }
+                        byte[] buf = new byte[32768];
+                        try (InputStream is = conn.getInputStream()) {
+                            outChunk.activeStream = is;
+                            int n;
+                            while (readTotal < totalNeeded && (n = is.read(buf, 0, (int) Math.min(buf.length, totalNeeded - readTotal))) != -1) {
+                                if (session.closed || reqCancelled.get() || outChunk.cancelled.get()) return;
+                                byte[] slice = new byte[n];
+                                System.arraycopy(buf, 0, slice, 0, n);
+                                outChunk.blocks.offer(slice);
+                                readTotal += n;
+                                session.upstreamBytesRead.addAndGet(n);
+                            }
+                        } finally {
+                            outChunk.activeStream = null;
+                        }
+                        if (readTotal >= totalNeeded) {
+                            return;
+                        }
+                        throw new IOException("Short 206 lookahead read (" + readTotal + "/" + totalNeeded + ")");
                     }
-                    byte[] out = baos.toByteArray();
-                    if (out.length == 0) {
-                        throw new IOException("Empty lookahead chunk");
+                } catch (Exception e) {
+                    if (session.closed || reqCancelled.get() || outChunk.cancelled.get()) return;
+                    if (attempt == 2) {
+                        outChunk.error = (e instanceof IOException) ? (IOException) e : new IOException(e.getMessage(), e);
+                        MainActivity.AppLogger.log("VodProxy", "Lookahead chunk " + curStart + "-" + endByte + " failed: " + e.getMessage());
+                    } else {
+                        try { Thread.sleep(250L); } catch (InterruptedException ie) { return; }
                     }
-                    return out;
-                }
-            } catch (Exception e) {
-                if (session.closed || cancelled.get()) return null;
-                if (attempt == 2) {
-                    MainActivity.AppLogger.log("VodProxy", "Lookahead chunk " + startByte + "-" + endByte + " failed: " + e.getMessage());
-                } else {
-                    try { Thread.sleep(250L); } catch (InterruptedException ie) { return null; }
-                }
-            } finally {
-                if (conn != null) {
-                    try { conn.disconnect(); } catch (Exception ignored) {}
+                } finally {
+                    outChunk.activeStream = null;
+                    outChunk.activeConn = null;
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Exception ignored) {}
+                    }
                 }
             }
+        } finally {
+            outChunk.blocks.offer(EOF_SENTINEL);
         }
-        return null;
     }
 
     private static HttpURLConnection openRangeConnection(String urlStr, long startByte, long endByte, Session session) throws IOException {
@@ -509,12 +765,7 @@ final class VodRangeProxy {
         conn.setConnectTimeout(7000);
         conn.setReadTimeout(12000);
         conn.setRequestProperty("Range", "bytes=" + startByte + "-" + endByte);
-        if (session.userAgent != null && !session.userAgent.isEmpty()) {
-            conn.setRequestProperty("User-Agent", session.userAgent);
-        }
-        if (session.initialReferer != null && !session.initialReferer.isEmpty() && !isPresignedStorageUrl(urlStr)) {
-            conn.setRequestProperty("Referer", session.initialReferer);
-        }
+        applyRequestHeaders(conn, urlStr, session.initialOrigin, session.userAgent, session.initialReferer, session.sanitizedExtraHeaders);
         return conn;
     }
 

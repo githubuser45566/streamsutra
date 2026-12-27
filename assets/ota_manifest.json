@@ -1,30 +1,30 @@
 {
-  "webVersion": "1.5.5",
-  "webBuild": 12,
+  "webVersion": "1.5.6",
+  "webBuild": 24,
   "minNativeVersionCode": 9,
-  "updatedAt": "2026-12-26T16:39:27.203Z",
-  "notes": "v1.5.5 (webBuild 12): Android WebView bridge token gating, iframe sandbox, OTA host pinning & proxy hardening",
+  "updatedAt": "2026-12-27T15:11:19.039Z",
+  "notes": "v1.5.5 (webBuild 16): Phase 3 Personal Media Servers (Jellyfin/Emby/WebDAV LAN Direct Play)",
   "baseRawUrl": "https://raw.githubusercontent.com/githubuser45566/streamsutra/main/assets/",
   "files": [
     {
       "path": "index.html",
-      "sha256": "5569169af948dfddc96b002698f1270789ba11abdcbba62e9eafe74e1b14f033",
-      "bytes": 636742
+      "sha256": "d4d18220084dea034857a565d397076eebd886618f0f06ce32142c4266113927",
+      "bytes": 727047
     },
     {
       "path": "styles/app.css",
-      "sha256": "215bcd589054a9acae639a14f4b3b6cbc6e1f94acc729843f50239f89cbf95ab",
-      "bytes": 146277
+      "sha256": "0245a26d15a8c7725d05383d65f057671dea0837fec6a81477081c44e16b752f",
+      "bytes": 153302
     },
     {
       "path": "stremio_addons.js",
-      "sha256": "2f0f492bb58a73ce574244c8ba0171db3bbce6be3f58b974cfc11571fe7c706f",
-      "bytes": 90359
+      "sha256": "0b16f544069e883f274c86694be976c7174be01b5736c75785c240245b67edd2",
+      "bytes": 98433
     },
     {
       "path": "discovery_engine.js",
-      "sha256": "cdebdc26020dc24b56dbc0c8f111a4ef93d8c0f417d59615f9b3dd7cf8ca542b",
-      "bytes": 10213
+      "sha256": "ae81f78ce8cfd1fecae05e338fecc99117836f2a71ff029ad37f74c1ef0432a8",
+      "bytes": 10247
     },
     {
       "path": "franchise_engine.js",
@@ -32,9 +32,24 @@
       "bytes": 28391
     },
     {
+      "path": "source_ranker.js",
+      "sha256": "3e7024a9bfbd57dc0750b1db0d8e6ae32decf1557e10c09d8a08f222d7137c91",
+      "bytes": 11895
+    },
+    {
+      "path": "sync_engine.js",
+      "sha256": "806496448bd144fac564951a081d9bd64319cc61828f051057a76c7126087e6b",
+      "bytes": 25167
+    },
+    {
+      "path": "media_server_engine.js",
+      "sha256": "6f439970f5150928d9bb6c9d4b03cda8dce2bb9a3588366d140c0437514aeed1",
+      "bytes": 21030
+    },
+    {
       "path": "sources_engine.js",
-      "sha256": "370acca88db244710792ff61a6bd93de9ce554b418729ecb8af11f07728c7014",
-      "bytes": 12009
+      "sha256": "94bcdd417024c2ff6012844ec52ad2b031d8767bf8313e542d9ff8e7353cc7e1",
+      "bytes": 13661
     },
     {
       "path": "tmdb_engine.js",

@@ -26,11 +26,17 @@ function decodeXmlEntities(str) {
         .replace(/&apos;/g, "'")
         .replace(/&#(\d+);/g, (_, d) => {
             const code = parseInt(d, 10);
-            return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+            if (!Number.isFinite(code) || code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+                return _;
+            }
+            return String.fromCodePoint(code);
         })
         .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => {
             const code = parseInt(h, 16);
-            return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+            if (!Number.isFinite(code) || code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+                return _;
+            }
+            return String.fromCodePoint(code);
         });
 }
 
@@ -124,34 +130,68 @@ function openXmltvStream(urlStr, redirectCount = 0) {
 
             const enc = String(res.headers['content-encoding'] || '').toLowerCase();
             if (enc.includes('gzip') || /\.gz(\?|$)/i.test(parsed.pathname)) {
-                return resolve(res.pipe(zlib.createGunzip()));
+                const gunzip = zlib.createGunzip();
+                res.on('error', (err) => gunzip.destroy(err));
+                res.pipe(gunzip);
+                return resolve(gunzip);
             }
             if (enc.includes('deflate')) {
-                return resolve(res.pipe(zlib.createInflate()));
+                const inflate = zlib.createInflate();
+                res.on('error', (err) => inflate.destroy(err));
+                res.pipe(inflate);
+                return resolve(inflate);
             }
-            // Sniff gzip magic header even without .gz extension
-            let peeked = false;
-            const pass = new (require('node:stream').PassThrough)();
-            res.once('data', (firstChunk) => {
-                peeked = true;
-                if (firstChunk.length >= 2 && firstChunk[0] === 0x1f && firstChunk[1] === 0x8b) {
-                    const gunzip = zlib.createGunzip();
-                    res.pipe(gunzip);
-                    gunzip.write(firstChunk);
-                    resolve(gunzip);
+            // Sniff gzip magic header even without .gz extension (buffer until >= 2 bytes or end)
+            const { PassThrough } = require('node:stream');
+            const sniffChunks = [];
+            let sniffBytes = 0;
+            let decided = false;
+
+            const cleanupSniff = () => {
+                res.removeListener('data', onSniffData);
+                res.removeListener('end', onSniffEnd);
+                res.removeListener('error', onSniffError);
+            };
+
+            const decideStream = (isEnd) => {
+                if (decided) return;
+                decided = true;
+                if (typeof res.pause === 'function') res.pause();
+                cleanupSniff();
+                const head = Buffer.concat(sniffChunks);
+                const isGzip = head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b;
+                const targetStream = isGzip ? zlib.createGunzip() : new PassThrough();
+                res.on('error', (err) => targetStream.destroy(err));
+                if (head.length > 0) targetStream.write(head);
+                if (isEnd) {
+                    targetStream.end();
                 } else {
-                    res.pipe(pass);
-                    pass.write(firstChunk);
-                    resolve(pass);
+                    res.pipe(targetStream);
                 }
-            });
-            res.once('end', () => {
-                if (!peeked) {
-                    pass.end();
-                    resolve(pass);
+                resolve(targetStream);
+            };
+
+            const onSniffData = (chunk) => {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                sniffChunks.push(buf);
+                sniffBytes += buf.length;
+                if (sniffBytes >= 2) {
+                    decideStream(false);
                 }
-            });
-            res.once('error', reject);
+            };
+            const onSniffEnd = () => {
+                decideStream(true);
+            };
+            const onSniffError = (err) => {
+                if (decided) return;
+                decided = true;
+                cleanupSniff();
+                reject(err);
+            };
+
+            res.on('data', onSniffData);
+            res.on('end', onSniffEnd);
+            res.on('error', onSniffError);
         });
         req.on('timeout', () => {
             req.destroy();
@@ -333,6 +373,7 @@ async function parseXmltvFeedStreaming(urlStr, filterJson) {
 
     const epgObj = {};
     for (const [cid, arr] of epgMap.entries()) {
+        arr.sort((a, b) => a.s - b.s);
         epgObj[cid] = arr;
         const cidBase = stripFeedSuffix(cid);
         if (cidBase && !epgObj[cidBase]) {

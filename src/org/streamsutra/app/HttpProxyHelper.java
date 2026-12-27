@@ -1,6 +1,7 @@
 package org.streamsutra.app;
 
 import android.net.Uri;
+import android.os.Build;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 
@@ -31,11 +32,53 @@ final class HttpProxyHelper {
                 .replaceAll("[?&]+$", "");
     }
 
-    static HttpURLConnection openProxiedConnection(String urlStr, WebResourceRequest request, String customUa, String customRef, String customHdrs, int redirects) throws Exception {
-        if (!MainActivity.isAllowedHttpUrl(urlStr)) {
-            MainActivity.AppLogger.log("Security", "Blocked proxied HTTP connection to disallowed URL: " + urlStr);
-            throw new SecurityException("Blocked disallowed HTTP scheme");
+    static long getContentLengthSafe(HttpURLConnection conn) {
+        if (conn == null) return -1L;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            return conn.getContentLengthLong();
         }
+        String raw = conn.getHeaderField("Content-Length");
+        if (raw == null) return -1L;
+        try {
+            long val = Long.parseLong(raw.trim());
+            return val >= 0L ? val : -1L;
+        } catch (NumberFormatException ignored) {
+            return -1L;
+        }
+    }
+
+    private static String stripSensitiveCustomHeaders(String customHdrs) {
+        if (customHdrs == null || customHdrs.isEmpty()) return customHdrs;
+        try {
+            JSONObject hdrObj = new JSONObject(customHdrs);
+            JSONObject filtered = new JSONObject();
+            Iterator<String> keys = hdrObj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if ("Authorization".equalsIgnoreCase(k) || "Cookie".equalsIgnoreCase(k)
+                        || "Origin".equalsIgnoreCase(k) || "Referer".equalsIgnoreCase(k)) {
+                    continue;
+                }
+                filtered.put(k, hdrObj.opt(k));
+            }
+            return filtered.toString();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static HttpURLConnection openProxiedConnection(String urlStr, WebResourceRequest request, String customUa, String customRef, String customHdrs, int redirects) throws Exception {
+        String initialOrigin = VodRangeProxy.extractOriginKey(urlStr);
+        return openProxiedConnection(urlStr, initialOrigin, request, customUa, customRef, customHdrs, redirects);
+    }
+
+    private static HttpURLConnection openProxiedConnection(String urlStr, String initialOrigin, WebResourceRequest request, String customUa, String customRef, String customHdrs, int redirects) throws Exception {
+        if (!MainActivity.isAllowedHttpUrl(urlStr) || !MainActivity.isSafeResolvedHttpDestination(urlStr, urlStr)) {
+            MainActivity.AppLogger.log("Security", "Blocked proxied HTTP connection to disallowed URL: " + urlStr);
+            throw new SecurityException("Blocked disallowed HTTP scheme or SSRF destination");
+        }
+        String curOrigin = VodRangeProxy.extractOriginKey(urlStr);
+        boolean sameOrigin = (initialOrigin != null && !initialOrigin.isEmpty() && initialOrigin.equals(curOrigin));
         URL streamUrl = new URL(urlStr);
         HttpURLConnection conn = (HttpURLConnection) streamUrl.openConnection();
         conn.setInstanceFollowRedirects(false);
@@ -44,9 +87,16 @@ final class HttpProxyHelper {
 
         if (request != null && request.getRequestHeaders() != null) {
             for (Map.Entry<String, String> entry : request.getRequestHeaders().entrySet()) {
-                if (!"Host".equalsIgnoreCase(entry.getKey()) && !"Origin".equalsIgnoreCase(entry.getKey())) {
-                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+                String key = entry.getKey();
+                if ("Host".equalsIgnoreCase(key) || "Origin".equalsIgnoreCase(key)) {
+                    continue;
                 }
+                if (!sameOrigin && ("Authorization".equalsIgnoreCase(key)
+                        || "Cookie".equalsIgnoreCase(key)
+                        || "Referer".equalsIgnoreCase(key))) {
+                    continue;
+                }
+                conn.setRequestProperty(key, entry.getValue());
             }
         }
         if (customHdrs != null && !customHdrs.isEmpty()) {
@@ -56,9 +106,11 @@ final class HttpProxyHelper {
                 while (keys.hasNext()) {
                     String k = keys.next();
                     String v = hdrObj.optString(k, "");
-                    if (v != null && !v.isEmpty() && ("Origin".equalsIgnoreCase(k) || "Cookie".equalsIgnoreCase(k)
-                            || "Authorization".equalsIgnoreCase(k) || "User-Agent".equalsIgnoreCase(k)
-                            || "Referer".equalsIgnoreCase(k) || "Range".equalsIgnoreCase(k))) {
+                    if (v == null || v.isEmpty()) continue;
+                    boolean isSensitive = "Origin".equalsIgnoreCase(k) || "Cookie".equalsIgnoreCase(k)
+                            || "Authorization".equalsIgnoreCase(k) || "Referer".equalsIgnoreCase(k);
+                    if (!sameOrigin && isSensitive) continue;
+                    if (isSensitive || "User-Agent".equalsIgnoreCase(k) || "Range".equalsIgnoreCase(k)) {
                         conn.setRequestProperty(k, v);
                     }
                 }
@@ -69,7 +121,7 @@ final class HttpProxyHelper {
         } else if (conn.getRequestProperty("User-Agent") == null) {
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) VLC/3.5.4");
         }
-        if (customRef != null && !customRef.isEmpty()) {
+        if (sameOrigin && customRef != null && !customRef.isEmpty()) {
             conn.setRequestProperty("Referer", customRef);
         }
 
@@ -80,11 +132,16 @@ final class HttpProxyHelper {
             conn.disconnect();
             if (location != null && !location.isEmpty()) {
                 String nextUrl = new URL(streamUrl, location).toString();
-                if (!MainActivity.isAllowedHttpUrl(nextUrl)) {
+                if (!MainActivity.isAllowedHttpUrl(nextUrl) || !MainActivity.isSafeResolvedHttpDestination(urlStr, nextUrl)) {
                     MainActivity.AppLogger.log("Security", "Blocked proxy redirect to disallowed URL: " + nextUrl);
-                    throw new SecurityException("Blocked disallowed proxy redirect scheme");
+                    throw new SecurityException("Blocked disallowed proxy redirect");
                 }
-                return openProxiedConnection(nextUrl, request, customUa, customRef, customHdrs, redirects + 1);
+                String nextOrigin = VodRangeProxy.extractOriginKey(nextUrl);
+                boolean nextSameOrigin = (initialOrigin != null && !initialOrigin.isEmpty() && initialOrigin.equals(nextOrigin));
+                String nextInitialOrigin = nextSameOrigin ? initialOrigin : "";
+                String nextCustomRef = nextSameOrigin ? customRef : null;
+                String nextCustomHdrs = nextSameOrigin ? customHdrs : stripSensitiveCustomHeaders(customHdrs);
+                return openProxiedConnection(nextUrl, nextInitialOrigin, request, customUa, nextCustomRef, nextCustomHdrs, redirects + 1);
             }
         }
         return conn;
